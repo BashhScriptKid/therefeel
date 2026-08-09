@@ -1,0 +1,359 @@
+# Handoff: ThereFeel / feelslike model — continuation context
+
+Target: Claude Code. This document is the full context needed to continue
+work without re-deriving anything already settled. Read in full before
+touching code.
+
+---
+
+## What this project is
+
+A from-scratch "feels like" temperature model, built because the person
+(Bashh Dazer, Flara Research Lab) got curious what AccuWeather's RealFeel
+actually computes under the hood and decided to build an honest, open
+equivalent instead of accepting "it's proprietary" as an answer. Working
+name: **ThereFeel**. License: **MPL 2.0** (file-level copyleft — modify the
+library files, contribute back; wrappers/callers stay free to be
+proprietary).
+
+## Language / build stack
+
+- **Lua 5.4**, zero external dependencies (pure stdlib `math` only)
+- Compiled to standalone binaries via **luastatic** (bundles the Lua
+  runtime + script into one static ELF executable, no Lua install needed
+  at runtime). Requires `liblua5.4-dev` (headers) and `liblua5.4.a`
+  (static lib) — on Debian/Ubuntu: `apt-get install liblua5.4-dev`.
+  luastatic itself is a single script, pulled from
+  `https://raw.githubusercontent.com/ers35/luastatic/master/luastatic.lua`.
+  Build command:
+  ```
+  lua5.4 luastatic.lua feelslike_ipc.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+  ```
+- Multi-file source (`solar_position.lua`, `heatindex_extended.lua`,
+  `glasshouse.lua`, `feelslike.lua`) plus a mechanically-assembled
+  single-file monolith. **The IPC CLI (`feelslike_ipc.lua` /
+  `feelslike_ipc`) is the live target** — an earlier demo CLI
+  (`feelslike_cli`) is stale/superseded, ignore it.
+
+## The five states (core architecture)
+
+`compute(params)` dispatches on `location` (`"indoor"` | `"outdoor"` |
+`"glasshouse"`) × `shaded` (`true`/`false`, not applicable to glasshouse):
+
+1. **Shaded outdoors** — base heat index only
+2. **Direct outdoors** — heat index + sun-angle-weighted direct/diffuse
+   solar correction term (**this is the live open task, see below**)
+3. **Shaded indoors** — heat index + attenuated wind relief
+4. **Direct indoors** — heat index fed by a lagged "room temperature"
+   from a first-order thermal system (wall stored heat + optional
+   infiltration toward outdoor air), computed from 12h of historical
+   `{ambient_c, irradiance_wm2}` data. Has a `worst_case_sealed_room`
+   toggle (disables infiltration for sealed hostel/hotel worst-case vs.
+   normally-ventilated house). **The wall model itself is also a live
+   open task, see below.**
+5. **Glasshouse** — separate module (`glasshouse.lua`), sealed
+   (ACH-based infiltration) or vented (real stack-effect/buoyancy
+   ventilation formula, ASABE-standard vent sizing) variants, with a
+   hazard threshold (60°C) since equilibrium temps can exceed anything
+   the physiological solver can meaningfully evaluate.
+
+## Core physics — what's verified vs. what's a guess
+
+**Verified, high confidence (do not re-derive, just reuse):**
+
+- Base heat index = **Lu & Romps (2022) Extended Heat Index**, ported
+  faithfully from their actual published Python source
+  (`heatindex_extended.lua`) — solves Steadman's (1979) physiological
+  heat-balance model via bisection root-finding across six
+  thermoregulatory regions (I–VI). NOT the old Rothfusz NWS polynomial
+  (tried first, found to diverge badly — up to 10°C error — above
+  ~38°C, a real problem for tropical/Malaysia use).
+  **Validated to ~1e-9 relative error against all 6 of Lu-Romps' own
+  published reference test cases** (see technical report /
+  citations doc for the actual numbers).
+  Region I–VI classification only applies to the feels-like/heat-index
+  output, never to raw air temperature.
+- Solar position (`solar_position.lua`) — real NOAA solar zenith angle
+  algorithm, non-iterative, sanity-checked against known Pekan/Malaysia
+  sun geometry (solar noon ~13.0–13.1 local time, correct seasonal
+  behavior between spring/summer test cases).
+- Glasshouse equilibrium formula — real ASHRAE SHGC heat-balance
+  methodology (`Q_in = A×SHGC×I`, balanced against `Q_out` = conduction
+  + infiltration), validated in shape against real published car-cabin
+  interior temperature data and real greenhouse behavior.
+- Stack-effect ventilation — real buoyancy-driven formula
+  (`Q = Cd×A_eff×√(2gHΔT/T)`), ASABE-standard vent-area guidance
+  (15–20% of floor area).
+
+**Known approximations/guesses, explicitly flagged in code comments, NOT
+yet properly derived — do not treat these as settled:**
+
+- `k_direct = 0.09`, `k_diffuse = 0.03` (outdoor solar correction
+  weights) — **live open task #1**, see below.
+- `wall_time_constant_hours` (τ, default 8h, in the OLD lumped model) —
+  derivation suggested a physically-plausible 7–27h range depending on
+  boundary assumptions, picked 8h as "more plausible," never
+  empirically calibrated. **Live open task #2 (the FD wall model) is
+  meant to eventually replace this entirely**, not just re-tune it.
+- `wall_absorptivity` (α, default 0.55) — mid-tone paint assumption,
+  user-overridable via `custom_alpha`.
+- `infiltration_time_constant_hours` (default 4h) — guessed, faster
+  than wall τ, never validated.
+- `indoor_wind_factor` (0.15) — guessed indoor wind attenuation
+  fraction.
+- Direct/diffuse radiation split — model expects real
+  `direct_radiation`/`diffuse_radiation` from Open-Meteo; an 80/20
+  split was used as a stand-in when only combined `shortwave_radiation`
+  was available in test data.
+
+## Validation methodology used throughout (important — keep doing this)
+
+Every real bug caught in this project was caught by **checking outputs
+against real external references**, not by code review alone:
+
+- Rothfusz polynomial blowup — caught by testing at real
+  Malaysia-relevant temperatures.
+- A 10x wind-damping scaling bug in the solar correction rewrite —
+  caught by comparing before/after numbers.
+- A synthetic-test-data artifact (ventilated room showing hotter than
+  sealed) — caught by noticing it was physically backwards, traced to
+  a symmetric cosine curve accidentally pinning "current" to the
+  hottest synthetic sample.
+- Direct-outdoors state landed within ~1°C of Google's real feels-like
+  badge for the same real Pekan, Malaysia conditions — used as external
+  validation.
+- Base heat index numbers cross-checked against Lu & Romps' own
+  published example (100°F/65% RH → 153°F) and against real Japan 2026
+  heatwave disaster reporting (kokushobi, 90% of heatstroke deaths
+  occurring indoors) and real UK 2026 heatwave Met Office humidity data
+  (confirmed 70%+ RH, explicitly flagged by their Deputy Chief
+  Forecaster as atypical) — numbers matched the severity implied by
+  real death tolls.
+- **The FD wall model (live task #2) was caught failing this same way**
+  — see below, physically backwards layer profile on real oscillating
+  data despite passing a controlled constant-forcing test.
+
+**Whenever possible, get real data (Open-Meteo `hourly` API, actual
+weather station output) rather than synthetic/invented test data** —
+synthetic data has caused real bugs in this project specifically
+because it's easy to accidentally construct an unrealistic edge case.
+
+## Data source
+
+**Open-Meteo** (`api.open-meteo.com/v1/forecast`), no API key needed.
+Relevant fields: `temperature_2m`, `relative_humidity_2m`,
+`wind_speed_10m` (km/h, needs ÷3.6 for m/s), `direct_radiation`,
+`diffuse_radiation`, `shortwave_radiation` (combined fallback). Use
+`hourly=` + `past_days=1` for historical lookback needed by the
+indoor-direct lag model.
+
+Note: the sandbox this project was built in did NOT have network access
+to Open-Meteo (blocked both by domain allowlist and by their robots.txt
+via a URL-fetch tool) — all real data used in that environment was
+pasted in by the user after they ran curl themselves. **Check whether
+Claude Code's environment has fewer such restrictions** — if it does,
+prefer pulling real data directly over asking the user to paste it.
+
+## Input validation design philosophy (established, keep consistent)
+
+Two-tier: **hard-fail vs. warn-and-continue**, decided by whether a
+wrong/misplaced parameter signals a genuine misconception about which
+physical mechanism applies, vs. harmless "caller passes a superset of
+fields" noise:
+
+- **Hard assert (aborts, `status=error`)**: missing genuinely-required
+  numeric params (e.g. `temp_c` for outdoor).
+- **Soft warning (computes real answer anyway, surfaces via a
+  `warnings` field)**: passing indoor-direct-only params (`history`,
+  `worst_case_sealed_room`, `custom_alpha`, `custom_tau_hours`) on the
+  wrong state, or `shaded` on `glasshouse` — these indicate possible
+  confusion about mechanism but don't block computation.
+- **Fully silent**: glasshouse-only geometry/glazing params appearing
+  on outdoor/indoor calls — treated as harmless struct-passing, not
+  confusion.
+
+CLI (`feelslike_ipc`) speaks **ffmpeg-style flags in** (`-key value`,
+space-separated), **newline-separated `key=value` INI-style out** on
+stdout. `-ambience-irr_hist "amb:irr amb:irr ..."` (space-separated
+pairs, linked not split into two lists, to prevent index-desync between
+ambient/irradiance arrays) is the flag for the 12h history array.
+Output always includes `feels_like_c`, `state`, `status`
+(`ok`/`hazard`/`error`), and `warnings` (always present, `"none"` or
+semicolon-joined messages — deliberately not sent to stderr, so it
+stays parseable from stdout alone). Exit code 0 for ok/hazard, 1 for
+error.
+
+---
+
+## LIVE OPEN TASK #1 — k_direct / k_diffuse derivation
+
+**Problem:** `k_direct`/`k_diffuse` in the outdoor solar correction
+(`feelslike.lua`, `solar_correction_c`) are not properly derived — they
+were reverse-engineered to roughly match a single real-world comparison
+point (Google's feels-like badge, one location, one time), which is a
+much weaker basis than everything else in the model.
+
+**Investigated path:** the real, standard fix is **ASHRAE 55 Appendix
+C's projected area factor (`f_p`)** — a solar-position- and
+posture-dependent weighting of how much of a person's body area
+actually catches direct beam radiation, used in the real, validated
+"SolarCal" methodology for computing solar heat gain on a human body.
+This is NOT a closed-form formula — it's a **lookup table** (tabulated
+by solar altitude, SHARP angle [sun's horizontal angle relative to body
+front], and posture), described in ASHRAE Standard 55's Section C4
+computer program.
+
+**A cylinder-body approximation was considered and explicitly
+rejected**: real published research (an ellipsoid-vs-cylinder
+comparison study, Jendritzky 1990 cylinder formula) found cylinder
+models correlate worse against real measured skin temperature (r=0.74)
+than ellipsoid models (r=0.85) — so a hand-derived cylinder
+projected-area formula would be a known-inferior shortcut compared to
+using the real ASHRAE table or a validated ellipsoid model.
+
+**Where it stalled:** the actual ASHRAE 55 standard text (with the real
+`f_p` table/computer program) is paywalled and wasn't fully accessible
+via web search snippets — transcribing a lookup table from fragmentary
+search results was judged too risky (real risk of transcription error
+in something meant to be physiologically accurate). The identified best
+path forward: **`pythermalcomfort`**, an open-source Python package
+explicitly implementing ASHRAE 55's SolarCal/PMV/SET calculations
+including `f_p` — this is real, accessible, already-validated code that
+could be either (a) called directly from a small Python shim, or
+(b) have its `f_p` table/logic ported faithfully into Lua the same way
+Lu-Romps' `heatindex.py` was ported into `heatindex_extended.lua`
+earlier in this project.
+
+**Also relevant, not yet incorporated:** DuBois body surface area
+formula is already used inside `heatindex_extended.lua`
+(`Askin = 0.202 × Mmass^0.425 × Hheight^0.725`) with a fixed
+US-average reference body (83.6kg, 1.69m) — hardcoded, not
+user-adjustable. A more complete fix would let a real height/mass (or
+BMI as a weaker proxy) feed both the base heat index's `Askin` AND a
+properly-derived `f_p`-based solar term, rather than fixing only the
+solar term in isolation. This is a bigger, more invasive change than
+originally scoped — **decide with the user whether the current session
+is "just fix k_direct/k_diffuse" or "properly personalize body geometry
+throughout"** before starting.
+
+**Concrete next steps, in order:**
+
+1. Check if `pythermalcomfort` is pip-installable and inspectable in
+   the Claude Code environment (`pip install pythermalcomfort`, then
+   find its `f_p`/SolarCal source).
+2. Either shim out to it directly, or port its real `f_p` calculation
+   logic into Lua following the same faithful-port-then-validate
+   methodology used for `heatindex_extended.lua` (get real reference
+   test values, verify the port matches them before trusting it).
+3. Replace the flat `k_direct`/`k_diffuse` linear scaling in
+   `solar_correction_c` with a proper `f_p`-weighted term.
+4. Decide whether to also thread through real body height/mass
+   (replacing DuBois's fixed reference body) — bigger scope, confirm
+   with user first.
+5. Re-validate the whole outdoor-direct state against the same real
+   references used before (Google's badge, real Pekan/UK/Japan data)
+   to confirm the more rigorous version doesn't regress the numbers
+   that were already checked good.
+
+---
+
+## LIVE OPEN TASK #2 — multi-layer finite-difference wall model
+
+**Motivation:** the user suggested a "sliding window attention"-style
+locality structure could apply to wall-air heat transfer — i.e. instead
+of one lumped RC node (single τ) approximating the whole wall, discretize
+the wall into N layers where each layer only exchanges heat with its
+immediate neighbors per timestep. This is a legitimate, well-established
+numerical method (explicit finite-difference transient conduction — see
+citations doc), not a novel idea; the SWA framing was just a good
+intuition pump for *why* locality-based neighbor exchange is physically
+correct (real walls have an internal temperature gradient, not one
+uniform node).
+
+**What was built:** `wall_fd.lua` — a working module with:
+
+- `blended_diffusivity(concrete_fraction, brick_fraction)` — same
+  material blend logic as the original τ derivation, reused correctly.
+  Sanity-checked: reproduces the exact diffusivity value derived
+  earlier in the project (5.4×10⁻⁷ m²/s for 15%/85% concrete/brick).
+- `new_wall(thickness_m, n_layers, ...)` — sets up N discretized layers.
+- `step(wall, T_outside_forcing, T_inside, dt_seconds, h_outside,
+  h_inside)` — advances one timestep using explicit finite-difference,
+  with automatic stability-safe sub-stepping (enforces Fourier number
+  ≤ 0.5, the standard stability criterion for this scheme — computed
+  dt needed ~5 substeps per simulated hour for the tested wall
+  geometry).
+- `simulate_room_temp_c(history, wall_params)` — intended drop-in
+  replacement for `feelslike.lua`'s `lagged_room_temp_c`.
+
+**VERIFIED WORKING (in isolation):** a controlled test — constant 60°C
+outside forcing, constant 25°C inside boundary, run for 24 simulated
+hours — produced a correctly-ordered, smooth, monotonic temperature
+gradient (outermost layer ~55.5°C, innermost ~35.6°C, decreasing
+smoothly in between). This confirms `step()`'s core physics and the
+stability auto-substepping are correct.
+
+**BROKEN, NOT YET FIXED:** running `simulate_room_temp_c` on real Pekan
+history data (the same 12h dataset validated earlier against the old
+lumped model) produced a **physically backwards layer profile** —
+outermost layer (the sun-facing surface) came out *cooler* than the
+innermost layer, which is wrong; heat should be highest at the forcing
+surface and decrease inward. This did NOT happen in the controlled
+constant-forcing test, only on real oscillating (diurnal-cycle) data.
+
+**Root cause, best current understanding (not fully confirmed):** the
+room-air coupling in `simulate_room_temp_c` is **sequential/loosely
+coupled** rather than solved simultaneously with the wall each hour —
+the outer loop calls `wall_fd.step()` using the *previous* hour's
+`T_room` as the wall's inside boundary condition, then updates `T_room`
+*afterward* based on the wall's new inner-layer temperature. Under a
+changing (non-constant) forcing across only 12 short steps — nowhere
+near steady state — this loose coupling can let the two sides drift out
+of sync in a way the tightly-controlled 24-hour constant-forcing test
+never exercised.
+
+**What needs to happen before this replaces the old model:**
+
+1. Rework the room/wall coupling to be properly simultaneous within
+   each hour (e.g. an implicit or semi-implicit solve, or at minimum an
+   iterative solve-until-converged within each hourly step) rather than
+   sequential-with-lag.
+2. Re-run the exact controlled 24h constant-forcing test — confirm it
+   still produces a correctly-ordered profile after the coupling fix
+   (regression check).
+3. Re-run on the real Pekan 12h history data — confirm the layer
+   profile is now correctly ordered (outermost hottest during peak
+   forcing, monotonic decrease inward) rather than backwards.
+4. Compare final `T_room` output against the old lumped-tau model's
+   output on the same data — expect them to be in a similar ballpark
+   (same underlying physics, different numerical fidelity) but not
+   necessarily identical; investigate any large discrepancy rather than
+   assuming either one is automatically right.
+5. Only once both the controlled test and the real-data test pass
+   cleanly, consider wiring this into `feelslike.lua`'s `compute()` as
+   either a replacement for or an alternative mode alongside the
+   existing lumped model.
+
+**Do not ship this as a silent replacement for the lumped model without
+completing the above** — it would repeat the exact mistake this project
+has caught and fixed multiple times already (an unvalidated model
+producing plausible-looking-but-wrong numbers).
+
+---
+
+## Style / continuity notes
+
+The user (Bashh) prefers rigor over speed — repeatedly pushed back when
+shortcuts were taken (synthetic test data, unvalidated constants,
+cylinder-as-lazy-shortcut) and wants real derivations or explicit "this
+is a guess, here's why" framing, never silent hand-waving presented as
+authoritative. Comments in the code should keep citing real sources
+(paper names, standard names) wherever a formula comes from published
+work, and clearly flag anything that's still a tuned/guessed constant.
+Don't reproduce copyrighted standard text verbatim (ASHRAE 55 is
+paywalled) — port logic/values from legitimately accessible open
+implementations instead, same as was done for Lu-Romps.
+
+See also: `technical_report.md` (full model writeup, journal-style) and
+`citations.md` (full source list) in this same directory, for anything
+needing a citable reference rather than a summary.

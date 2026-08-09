@@ -1,0 +1,372 @@
+--[[
+  feelslike.lua
+
+  Four-state "feels like" temperature model.
+
+  States (chosen by exposure, not just clock time):
+    1. shaded_outdoors  - Rothfusz heat index only
+    2. direct_outdoors  - heat index + instantaneous solar correction (AT-style)
+    3. shaded_indoors   - heat index + attenuated wind, no radiation term
+    4. direct_indoors   - heat index + lagged "stale room air" term driven by
+                           sol-air temperature and a wall thermal time constant
+
+  Solar state (shaded vs direct) defaults from clock time relative to solar
+  noon: within +/- SOLAR_SHADE_WINDOW_HOURS of solar noon -> shaded (peak sun,
+  people/buildings seek shade); outside that window -> direct.
+  Indoor/outdoor is always user-set, never inferred.
+
+  Units: Celsius, %RH, m/s wind, W/m^2 irradiance, hours.
+]]
+
+local M = {}
+
+-- ============================================================
+-- Tunable constants (v0.1 defaults, open to calibration)
+-- ============================================================
+
+M.config = {
+  -- solar noon window: inside this -> shaded default, outside -> direct default
+  solar_shade_window_hours = 3.0,
+
+  -- indoor wind attenuation (fraction of ambient wind that reaches skin indoors)
+  indoor_wind_factor = 0.15,
+
+  -- sol-air temperature params (ASHRAE-style)
+  wall_absorptivity = 0.55,        -- alpha, default: mid-tone paint (e.g. leaf green)
+  surface_heat_transfer_h = 20.0,  -- h, W/(m^2*K), moderate outdoor wind
+
+  -- wall thermal lag time constant (hours). Derivation suggested 7-27h
+  -- depending on boundary assumptions; defaulting near the lower/more
+  -- plausible end pending empirical calibration-wizard data.
+  wall_time_constant_hours = 8.0,
+
+  -- lookback window for the lagged indoor radiant term
+  lag_lookback_hours = 12,
+
+  -- material blend (informational / for future re-derivation of tau;
+  -- not directly consumed by the runtime calc, tau above is the actual knob)
+  material_blend = { concrete = 0.15, brick = 0.85 },
+}
+
+-- ============================================================
+-- Unit helpers
+-- ============================================================
+
+local function c_to_f(c) return c * 9 / 5 + 32 end
+local function f_to_c(f) return (f - 32) * 5 / 9 end
+
+-- ============================================================
+-- 1. Base term: Rothfusz heat index regression (NWS)
+--    Input T in Celsius, RH in %. Output in Celsius.
+--    Valid range (per NWS): T >= ~27C (80F), RH >= 40%.
+--    Outside that range, heat index is not meaningfully different
+--    from plain air temperature, so we fall back to T.
+-- ============================================================
+
+-- ============================================================
+-- 1. Base term: Lu & Romps (2022) Extended Heat Index
+--    Solves Steadman's physiological heat-balance model directly via
+--    root-finding, valid across ALL temperature/humidity combinations
+--    (unlike the Rothfusz polynomial, which diverges by up to 10C
+--    outside its originally fitted range -- a real problem for climates
+--    like Malaysia's that regularly sit near/above that range).
+--    Ported and validated against the official reference implementation
+--    in heatindex_extended.lua (see that file for citation + provenance).
+-- ============================================================
+
+local heatindex_ext = require("heatindex_extended")
+
+function M.heat_index_c(temp_c, rh)
+  local hi_c, _region = heatindex_ext.heatindex_c(temp_c, rh)
+  return hi_c
+end
+
+-- ============================================================
+-- 2. Solar terms: sun-angle-weighted direct + diffuse radiation
+--
+--    Replaces the old clock-time +/-3h shade/direct binary with real
+--    solar geometry. Direct-beam contribution is weighted by cos(zenith)
+--    for unshaded exposure (strongest when sun is high/near-overhead) or
+--    by (1 - cos(zenith)) for shaded exposure (only sneaks in at low sun
+--    angle, e.g. under a tree/overhang near sunrise/sunset -- blocked
+--    once the sun climbs high enough that the shade structure intercepts
+--    it). Diffuse (sky) radiation isn't blocked by simple overhead shade,
+--    so it contributes the same way in both cases.
+-- ============================================================
+
+local solar_position = require("solar_position")
+
+-- direct-beam and diffuse weighting constants (tunable)
+M.config.k_direct = 0.09   -- per W/m^2, weight for direct-beam contribution
+M.config.k_diffuse = 0.03  -- per W/m^2, weight for diffuse contribution (gentler)
+
+--[[
+  solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shaded)
+
+  direct_wm2, diffuse_wm2: from Open-Meteo's direct_radiation / diffuse_radiation
+  cos_zenith: from solar_position.cos_zenith_clamped(...), 0 (horizon/night) to ~1 (overhead)
+  shaded: boolean -- true for shaded exposure, false for direct/unshaded
+]]
+function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shaded)
+  local wind_term = wind_ms + 10.0 -- avoid div-by-zero, damps bump with wind as before
+
+  local direct_weight
+  if shaded then
+    direct_weight = (1.0 - cos_zenith) -- low angle sneaks under shade, high angle blocked
+  else
+    direct_weight = cos_zenith -- high angle = strongest unshaded exposure
+  end
+
+  local direct_term = direct_wm2 * direct_weight * M.config.k_direct
+  local diffuse_term = diffuse_wm2 * M.config.k_diffuse -- unaffected by simple overhead shade
+
+  local bump = (direct_term + diffuse_term) / wind_term -- wind damps total, matches old formula's scale
+  return bump
+end
+
+function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cos_zenith, shaded)
+  local base = M.heat_index_c(temp_c, rh)
+  local solar = M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shaded)
+  return base + solar
+end
+
+-- ============================================================
+-- 3. Shaded indoors: heat index + attenuated wind
+--    No radiation term. Wind indoors is a small fraction of ambient.
+-- ============================================================
+
+function M.shaded_indoors_c(temp_c, rh, wind_ms)
+  local base = M.heat_index_c(temp_c, rh)
+  local effective_wind = wind_ms * M.config.indoor_wind_factor
+  -- Small wind-chill-shaped relief term; only matters when effective_wind
+  -- is non-trivial (i.e. user has a fan / real airflow indoors).
+  local relief = effective_wind * 0.3
+  return base - relief
+end
+
+-- ============================================================
+-- 4. Direct indoors: heat index + lagged sol-air room term
+--
+--    Physical picture: outdoor irradiance drives a "sol-air temperature"
+--    (the ASHRAE concept -- an equivalent outdoor temp that would produce
+--    the same heat gain as actual irradiance + convection). Room air
+--    temperature lags behind that forcing via a first-order system:
+--
+--      dT_room/dt = (T_forcing(t) - T_room) / tau
+--
+--    We discretize this over the past N hours of irradiance history
+--    using simple forward Euler integration, starting from ambient temp
+--    as the initial condition (i.e. "no excess heat stored" at t-12h).
+-- ============================================================
+
+-- sol-air temperature at a single point in time
+--[[
+  sol_air_temp_c(ambient_c, irradiance_wm2, alpha)
+
+  alpha (optional): surface absorptivity override, 0-1. Falls back to
+  M.config.wall_absorptivity (0.55, mid-tone paint default) if omitted.
+  Pass a custom value for a specific known wall color/finish -- see
+  config comment above for typical ranges (white ~0.3-0.4, mid-tone
+  ~0.5-0.6, dark ~0.7-0.8, black ~0.9+).
+]]
+function M.sol_air_temp_c(ambient_c, irradiance_wm2, alpha)
+  alpha = alpha or M.config.wall_absorptivity
+  local h = M.config.surface_heat_transfer_h
+  return ambient_c + (alpha * irradiance_wm2) / h
+end
+
+-- infiltration: how strongly T_room is pulled toward CURRENT outdoor air temp,
+-- independent of the wall's stored heat. This models air exchange through gaps,
+-- cracked windows, non-airtight construction -- the "trying to be a house" case.
+-- Set to 0 for a sealed worst-case room (hostel/hotel, fixed windows, no airflow
+-- path) where the only heat-loss route is slow conduction back through the wall
+-- itself, i.e. the original lag-only behavior.
+M.config.infiltration_time_constant_hours = 4.0  -- how fast T_room chases outdoor air
+                                                   -- (separate, faster constant than
+                                                   -- the wall's tau -- air exchange is
+                                                   -- typically quicker than wall conduction)
+
+--[[
+  Compute T_room via Euler-integrated first-order lag, now with two competing
+  pull terms: the wall's stored/re-radiated heat (T_forcing, slow, tau_hours),
+  and infiltration toward current outdoor air (fast, infiltration_time_constant_hours).
+
+  history: array of { ambient_c = <C>, irradiance_wm2 = <W/m^2> },
+           ordered oldest -> newest, one entry per hour.
+
+  worst_case: if true, disables infiltration entirely (sealed room, e.g. hostel/
+              hotel with no operable window/airflow path) -- reproduces the
+              original lag-only behavior, room heat has nowhere to go but slowly
+              back out through the wall.
+
+  Returns T_room in Celsius at the final (current) timestep.
+]]
+--[[
+  lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
+
+  custom_tau_hours (optional): override the wall thermal time constant.
+  Falls back to M.config.wall_time_constant_hours (8.0h default) if
+  omitted. Derivation suggested a physically-grounded range of roughly
+  7-27h depending on boundary assumptions (see earlier notes) -- pass a
+  specific value once real-world/calibration-wizard data narrows it down
+  for a specific wall thickness/material, rather than relying on the
+  guessed default.
+]]
+function M.lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
+  assert(#history >= 2, "need at least 2 history points to integrate")
+  worst_case = worst_case or false
+
+  local tau_wall_hours = custom_tau_hours or M.config.wall_time_constant_hours
+  local tau_infil_hours = M.config.infiltration_time_constant_hours
+  local dt = 1.0 -- assume hourly samples
+
+  local T_room = history[1].ambient_c
+
+  for i = 1, #history do
+    local sample = history[i]
+    local T_forcing = M.sol_air_temp_c(sample.ambient_c, sample.irradiance_wm2, alpha)
+
+    local wall_pull = (dt / tau_wall_hours) * (T_forcing - T_room)
+    local infil_pull = 0.0
+    if not worst_case then
+      infil_pull = (dt / tau_infil_hours) * (sample.ambient_c - T_room)
+    end
+
+    T_room = T_room + wall_pull + infil_pull
+  end
+
+  return T_room
+end
+
+function M.direct_indoors_c(rh, history, worst_case, alpha, custom_tau_hours)
+  local T_room = M.lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
+  -- Feed the lagged room temperature into heat index as the effective
+  -- ambient temperature a person indoors is actually sitting in.
+  -- Wind is not applied here (still air, direct-indoors case by definition).
+  return M.heat_index_c(T_room, rh)
+end
+
+-- ============================================================
+-- State selection
+-- ============================================================
+
+local glasshouse = require("glasshouse")
+
+--[[
+  Top-level entry point.
+
+  params = {
+    temp_c          = <current ambient air temp, C>,
+    rh              = <relative humidity, %>,
+    wind_ms         = <wind speed, m/s>,
+    direct_wm2      = <direct-beam radiation, W/m^2>,   -- Open-Meteo direct_radiation
+    diffuse_wm2     = <diffuse radiation, W/m^2>,        -- Open-Meteo diffuse_radiation
+    day_of_year     = <1-365/366>,
+    hour_utc        = <decimal UTC hour>,
+    lat_deg, lon_deg = <coordinates>,
+    location        = "indoor" | "outdoor" | "glasshouse",   -- user-set, required
+    shaded          = true | false,           -- for outdoor/indoor: user-set exposure.
+                                               -- NOT used for glasshouse (glazing has
+                                               -- no opaque shade state -- use
+                                               -- shading_factor instead, see below)
+    history         = { ... }                 -- required only for indoor + shaded=false
+                                               -- (direct_indoors); see lagged_room_temp_c
+    worst_case_sealed_room = true | false,    -- indoor + shaded=false only: disables
+                                               -- infiltration for a fully sealed room
+    custom_alpha            = <0-1, optional> -- indoor + shaded=false only: override
+                                               -- wall surface absorptivity for
+                                               -- sol_air_temp_c. Falls back to
+                                               -- M.config.wall_absorptivity (0.55,
+                                               -- mid-tone paint) if omitted. See
+                                               -- config comment for typical ranges by
+                                               -- wall color/finish.
+    custom_tau_hours        = <hours, optional> -- indoor + shaded=false only: override
+                                               -- wall thermal time constant. Falls
+                                               -- back to M.config.wall_time_constant_hours
+                                               -- (8.0h default, itself an unvalidated
+                                               -- guess within a derived 7-27h range) if
+                                               -- omitted. Pass a calibrated value once
+                                               -- available for a specific room.
+
+    -- glasshouse-only params (all optional, fall back to glasshouse.config defaults):
+    glasshouse_vented          = true | false,  -- false (default) = sealed, worst case;
+                                                 -- true = stack-effect passive ventilation
+    glasshouse_area_m2         = <total glazed envelope area>,
+    glasshouse_volume_m3       = <interior air volume>,
+    glasshouse_floor_area_m2   = <required if glasshouse_vented=true, for ASABE vent sizing>,
+    glasshouse_vent_height_m   = <required if glasshouse_vented=true, inlet-outlet rise>,
+    glasshouse_shgc            = <Solar Heat Gain Coefficient, 0-1>,
+    glasshouse_U_value         = <glazing U-value, W/m^2/K>,
+    glasshouse_shading_factor  = <1.0 = no shading, down to ~0.3 = heavy shading>,
+    glasshouse_ach             = <sealed variant only: air changes/hour, default 1.0>,
+  }
+
+  Solar geometry (cos of zenith angle) is computed from real sun position
+  given day_of_year/hour_utc/lat/lon for outdoor states. shaded/direct is
+  still a user (or app-inferred) choice about what's actually overhead.
+
+  Returns: feels_like_c (number), state (string label)
+    Note: for location="glasshouse", if the result exceeds
+    glasshouse.HAZARD_THRESHOLD_C, feels_like_c is returned as nil and the
+    state label indicates a hazard rather than a feels-like temperature --
+    callers MUST check for this rather than assuming a number.
+]]
+function M.compute(params)
+  assert(params.location == "indoor" or params.location == "outdoor" or params.location == "glasshouse",
+    "params.location must be 'indoor', 'outdoor', or 'glasshouse'")
+
+  if params.location == "glasshouse" then
+    local T_room
+    local vented = params.glasshouse_vented or false
+    local state = vented and "glasshouse_vented" or "glasshouse_sealed"
+
+    if vented then
+      assert(params.glasshouse_floor_area_m2, "glasshouse_vented requires glasshouse_floor_area_m2")
+      assert(params.glasshouse_vent_height_m, "glasshouse_vented requires glasshouse_vent_height_m")
+      T_room = glasshouse.glasshouse_vented_equilibrium_temp_c(
+        params.direct_wm2 and (params.direct_wm2 + (params.diffuse_wm2 or 0)) or params.irradiance_wm2,
+        params.temp_c,
+        params.glasshouse_area_m2, params.glasshouse_volume_m3,
+        params.glasshouse_shgc, params.glasshouse_U_value, params.glasshouse_shading_factor,
+        params.glasshouse_floor_area_m2, params.glasshouse_vent_height_m)
+    else
+      T_room = glasshouse.glasshouse_equilibrium_temp_c(
+        params.direct_wm2 and (params.direct_wm2 + (params.diffuse_wm2 or 0)) or params.irradiance_wm2,
+        params.temp_c,
+        params.glasshouse_area_m2, params.glasshouse_volume_m3,
+        params.glasshouse_shgc, params.glasshouse_U_value, params.glasshouse_shading_factor,
+        params.glasshouse_ach)
+    end
+
+    if glasshouse.is_hazardous(T_room) then
+      return nil, state .. "_HAZARD"
+    end
+
+    return M.heat_index_c(T_room, params.rh), state
+  end
+
+  assert(params.shaded ~= nil, "params.shaded must be true or false (user-set)")
+
+  local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
+
+  local feels_like_c
+
+  if params.location == "outdoor" then
+    local cos_zenith = solar_position.cos_zenith_clamped(
+      params.day_of_year, params.hour_utc, params.lat_deg, params.lon_deg)
+    feels_like_c = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
+      params.direct_wm2, params.diffuse_wm2, cos_zenith, params.shaded)
+
+  else -- indoor
+    if params.shaded then
+      feels_like_c = M.shaded_indoors_c(params.temp_c, params.rh, params.wind_ms)
+    else
+      assert(params.history, "direct_indoors requires params.history (past irradiance/ambient data)")
+      feels_like_c = M.direct_indoors_c(params.rh, params.history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours)
+    end
+  end
+
+  return feels_like_c, state
+end
+
+return M
