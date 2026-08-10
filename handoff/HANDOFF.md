@@ -1,4 +1,4 @@
-# Handoff: ThereFeel / feelslike model — continuation context
+# Handoff: ThereFeel — continuation context
 
 Target: Claude Code. This document is the full context needed to continue
 work without re-deriving anything already settled. Read in full before
@@ -25,15 +25,23 @@ proprietary).
   (static lib) — on Debian/Ubuntu: `apt-get install liblua5.4-dev`.
   luastatic itself is a single script, pulled from
   `https://raw.githubusercontent.com/ers35/luastatic/master/luastatic.lua`.
-  Build command:
+  Build command (luastatic takes multiple `.lua` files — first is the
+  entry point, the rest are bundled as `require()`-able modules):
   ```
-  lua5.4 luastatic.lua feelslike_ipc.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+  lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
+    solar_position.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
   ```
 - Multi-file source (`solar_position.lua`, `heatindex_extended.lua`,
-  `glasshouse.lua`, `feelslike.lua`) plus a mechanically-assembled
-  single-file monolith. **The IPC CLI (`feelslike_ipc.lua` /
-  `feelslike_ipc`) is the live target** — an earlier demo CLI
-  (`feelslike_cli`) is stale/superseded, ignore it.
+  `glasshouse.lua`, `therefeel.lua`) plus a mechanically-assembled
+  single-file monolith (`therefeel_monolith.lua`, stale, see below).
+  **The IPC CLI (`ipc_entry.lua` + the four modules, built into the
+  `therefeel_ipc` binary) is the live target.** `ipc_entry.lua` is a
+  normal `require("therefeel")`-based entry point — there used to be a
+  separate hand-maintained `therefeel_ipc.lua` concatenation that the
+  binary was built from instead, but it's been removed: the binary now
+  builds straight from source, so there's no second copy to fall out of
+  sync. An earlier demo CLI (`therefeel_cli.lua`) has been
+  retired/removed as superseded.
 
 ## The five states (core architecture)
 
@@ -172,7 +180,7 @@ fields" noise:
   on outdoor/indoor calls — treated as harmless struct-passing, not
   confusion.
 
-CLI (`feelslike_ipc`) speaks **ffmpeg-style flags in** (`-key value`,
+CLI (`therefeel_ipc`) speaks **ffmpeg-style flags in** (`-key value`,
 space-separated), **newline-separated `key=value` INI-style out** on
 stdout. `-ambience-irr_hist "amb:irr amb:irr ..."` (space-separated
 pairs, linked not split into two lists, to prevent index-desync between
@@ -188,7 +196,7 @@ error.
 ## LIVE OPEN TASK #1 — k_direct / k_diffuse derivation
 
 **Problem:** `k_direct`/`k_diffuse` in the outdoor solar correction
-(`feelslike.lua`, `solar_correction_c`) are not properly derived — they
+(`therefeel.lua`, `solar_correction_c`) are not properly derived — they
 were reverse-engineered to roughly match a single real-world comparison
 point (Google's feels-like badge, one location, one time), which is a
 much weaker basis than everything else in the model.
@@ -284,7 +292,7 @@ uniform node).
   dt needed ~5 substeps per simulated hour for the tested wall
   geometry).
 - `simulate_room_temp_c(history, wall_params)` — intended drop-in
-  replacement for `feelslike.lua`'s `lagged_room_temp_c`.
+  replacement for `therefeel.lua`'s `lagged_room_temp_c`.
 
 **VERIFIED WORKING (in isolation):** a controlled test — constant 60°C
 outside forcing, constant 25°C inside boundary, run for 24 simulated
@@ -330,7 +338,7 @@ never exercised.
    necessarily identical; investigate any large discrepancy rather than
    assuming either one is automatically right.
 5. Only once both the controlled test and the real-data test pass
-   cleanly, consider wiring this into `feelslike.lua`'s `compute()` as
+   cleanly, consider wiring this into `therefeel.lua`'s `compute()` as
    either a replacement for or an alternative mode alongside the
    existing lumped model.
 

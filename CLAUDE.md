@@ -22,28 +22,39 @@ Compiled to a standalone static ELF via `luastatic` (bundles the Lua runtime;
 no Lua needed at runtime). Requires `liblua5.4-dev`.
 
 ```bash
-# the live target — builds ./feelslike_ipc from feelslike_ipc.lua
-lua5.4 luastatic.lua feelslike_ipc.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+# the live target — builds ./therefeel_ipc straight from the modular source
+lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
+  solar_position.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
 
 # regenerates the (stale) legacy monolith from the multi-file modules
 ./build_monolith.sh
 ```
 
+`luastatic` accepts multiple `.lua` files: the first is the entry point, the rest
+are bundled as `require()`-able modules keyed by filename (no `.lua`). There is no
+single-file IPC build to hand-maintain anymore — `ipc_entry.lua` is a real,
+self-contained entry point (`local fl_mod = require("therefeel")` at the top) and
+the binary is built directly from the same four source-of-truth modules used
+everywhere else. Editing `therefeel.lua` now propagates to the next build with no
+separate sync step.
+
 `*.luastatic.c` files are disposable generated build artifacts.
 
 ## Source-of-truth vs. stale files — read carefully
 
-- **Source of truth modules:** `feelslike.lua` (state machine + outdoor/indoor
+- **Source of truth modules:** `therefeel.lua` (state machine + outdoor/indoor
   models), `heatindex_extended.lua`, `glasshouse.lua`, `solar_position.lua`.
-- **`feelslike_ipc.lua` is the live single-file build** and what the shipped
-  `feelslike_ipc` binary comes from. It is a **manually-maintained** concatenation
-  of the modules + `ipc_entry.lua`, **not auto-generated**. Editing `feelslike.lua`
-  does NOT propagate — you must re-sync `feelslike_ipc.lua` by hand (or adapt
-  `build_monolith.sh` for the IPC entry point). A change that only lands in one
-  of the two is a bug.
-- **`feelslike_monolith.lua` / `feelslike_cli.lua` (+ their binaries) are stale**
-  historical builds predating custom_alpha/custom_tau_hours and the warnings
-  system. Do not build on them.
+- **`ipc_entry.lua` is the live CLI entry point**, built together with the four
+  modules above (see Build) into the `therefeel_ipc` binary. It is a normal
+  `require()`-based module now, not a concatenation — there is nothing to
+  hand-resync.
+- **`therefeel_monolith.lua` (+ its binary) is a stale**
+  historical build predating custom_alpha/custom_tau_hours and the warnings
+  system. Do not build on it. (`therefeel_cli.lua`, an earlier demo CLI, has
+  been retired and removed — superseded by `therefeel_ipc`.) Note:
+  `build_monolith.sh`'s header-stripping currently breaks on
+  `solar_position.lua`'s multi-line comment block — regenerating this file is
+  known broken; do not rely on it without fixing that first.
 - **`wall_fd.lua` is standalone and not integrated** anywhere — see live task #2.
 - `glasshouse_test*.lua`, `real_data_test*.lua`, `real_indoor_now.lua`, `demo.lua`
   are ad-hoc scratch scripts (worked examples), **not a test suite**. Run them
@@ -51,12 +62,18 @@ lua5.4 luastatic.lua feelslike_ipc.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/
 
 ## Architecture
 
-`M.compute(params)` in `feelslike.lua` dispatches on `location`
+`M.compute(params)` in `therefeel.lua` dispatches on `location`
 (`"indoor"`/`"outdoor"`/`"glasshouse"`) × `shaded` into five states:
 
 1. **shaded_outdoors** — base heat index only.
 2. **direct_outdoors** — heat index + sun-angle-weighted solar correction
    (`M.solar_correction_c`, uses `solar_position.lua` cos(zenith)).
+   Both outdoor states: heat index has no wind-chill term and just
+   converges toward plain air temperature in cold weather (confirmed
+   against a real AccuWeather RealFeel reading — see `handoff/HANDOFF.md`).
+   `params.windchill = true` swaps in the public NWS wind chill formula
+   instead, within its documented validity range (temp_c<=10°C,
+   wind_ms>=1.34) — falls back to heat index (with a warning) outside it.
 3. **shaded_indoors** — heat index + attenuated wind relief.
 4. **direct_indoors** — heat index fed by a lagged room temperature from a
    first-order RC thermal model (`M.sol_air_temp_c` → `M.lagged_room_temp_c`)
@@ -64,37 +81,86 @@ lua5.4 luastatic.lua feelslike_ipc.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/
    disables infiltration.
 5. **glasshouse** (`glasshouse.lua`) — sealed (ACH infiltration) or vented
    (stack-effect buoyancy) ASHRAE SHGC equilibrium, with a 60°C hazard threshold
-   beyond which no feels-like value is returned.
+   beyond which no feels-like value is returned by default (`params.forceEmitC =
+   true` opts into attempting it anyway — see CLI contract below).
 
-`compute` returns `feels_like_c, state, warnings`. Base heat index
+direct_indoors and glasshouse both compute a `T_room` that can run well above
+outdoor ambient. By default `rh` is applied unchanged to that elevated
+temperature, which is physically wrong at constant absolute moisture (RH
+should drop as dry-bulb rises — the "hot dry car" effect) and was confirmed
+overstating `feels_like_c` significantly (61.8°C → 39.8°C in one real test
+case) once corrected. `params.derive_indoor_rh = true` opts into deriving
+indoor RH from outdoor `rh` via `M.conserved_rh_percent` (conservation of
+absolute vapor pressure, reusing `heatindex_extended.lua`'s `pvstar_c`) instead
+of accepting `rh` as-is. Off by default since some callers already pass a
+genuinely-measured indoor `rh` that shouldn't be overridden.
+
+`compute` returns `feels_like_c, state, warnings, region`. Base heat index
 (`heatindex_extended.lua`) is a faithful port of Lu & Romps (2022) Extended Heat
 Index — bisection over Steadman's heat-balance model, regions I–VI. It is NOT the
 Rothfusz NWS polynomial (that was tried and diverges ~10°C above 38°C, which
 matters for the tropical use case this was built for).
 
-## CLI contract (feelslike_ipc)
+## CLI contract (therefeel_ipc)
 
 ffmpeg-style in, INI-style out. Flags are `-name value`, single dash,
 space-separated; booleans are literal `true`/`false`.
 
 ```bash
-./feelslike_ipc -location outdoor -shaded false -temp_c 31.3 -rh 61 -wind_ms 3.7 \
+./therefeel_ipc -location outdoor -shaded false -temp_c 31.3 -rh 61 -wind_ms 3.7 \
   -direct_wm2 646.4 -diffuse_wm2 161.6 -day_of_year 221 -hour_utc 5 \
   -lat_deg 3.4886 -lon_deg 103.3975
 
-./feelslike_ipc -location indoor -shaded false -rh 85 -worst_case_sealed_room true \
+./therefeel_ipc -location indoor -shaded false -rh 85 -worst_case_sealed_room true \
   -ambience-irr_hist "32.1:816 30.1:737 29.5:625 29.6:402 29.3:274 29.0:102 28.7:3 28.8:0 28.9:0 28.9:0 28.7:0 28.1:0"
 ```
 
 `-ambience-irr_hist` is one **space-separated** string of `ambient:irradiance`
 pairs, oldest first (12 expected) — deliberately paired rather than two parallel
-lists to make index desync impossible. (`ipc_entry.lua` in the repo still shows an
-older comma-separated `-history` spelling; `feelslike_ipc.lua` is the live one.)
+lists to make index desync impossible.
 
-Stdout always includes `feels_like_c`, `state`, `status` (`ok`/`hazard`/`error`),
-and `warnings` (always emitted, `"none"` or `;`-joined). Warnings go to **stdout,
-not stderr**, so the output stays parseable from stdout alone. Exit 0 for
-ok/hazard, 1 for error.
+Stdout always includes `feels_like_c`, `state`, `status`
+(`ok`/`hazard`/`forced`/`error`), `warnings` (always emitted, `"none"` or
+`;`-joined), `region`, and `region_desc`. Warnings go to **stdout, not
+stderr**, so the output stays parseable from stdout alone. Exit 0 for
+ok/hazard/forced, 1 for error.
+
+Each warning is `CODE: message` — the code is the first space-delimited
+token (split on the first `": "`), namespaced by subsystem so callers can
+switch on it instead of matching prose:
+- `GH_*` — glasshouse param-ignored/hazard warnings (`GH_SHADED_IGNORED`,
+  `GH_HISTORY_IGNORED`, `GH_WORSTCASE_IGNORED`, `GH_CUSTOMALPHA_IGNORED`,
+  `GH_CUSTOMTAU_IGNORED`, `GH_HAZARD_OMITTED`, `GH_HAZARD_FORCED_OOR`,
+  `GH_HAZARD_FORCE_FAILED`)
+- `WALLLAG_*` — indoor-direct-only param used elsewhere
+  (`WALLLAG_HISTORY_IGNORED`, `WALLLAG_WORSTCASE_IGNORED`,
+  `WALLLAG_CUSTOMALPHA_IGNORED`, `WALLLAG_CUSTOMTAU_IGNORED`)
+- `FORCEC_*` — `forceEmitC` misuse (`FORCEC_NOOP`,
+  `FORCEC_WRONG_LOCATION`)
+- `WINDCHILL_*` — `windchill` outcomes (`WINDCHILL_APPLIED`,
+  `WINDCHILL_NOOP`, `WINDCHILL_WRONG_LOCATION`)
+- `RHDERIVE_*` — `derive_indoor_rh` outcomes (`RHDERIVE_APPLIED`,
+  `RHDERIVE_WRONG_STATE`)
+
+`region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
+or `N/A` for the solver's own zero-temperature edge case) from the underlying
+Lu-Romps heat-index solve, with `region_desc` giving its plain-language
+meaning (from `heatindex_extended.lua`'s `REGION_DESCRIPTIONS`, kept in sync
+with the region descriptions in `handoff/technical_report.md`). Both are
+empty on hazard, forced-failure, error, or `WINDCHILL_APPLIED` (wind chill
+doesn't come from the heat-index solver, so no region applies).
+
+`-forceEmitC true` (glasshouse only) bypasses the 60°C hazard guard and
+attempts `feels_like_c` anyway. Three outcomes:
+- Below the hazard threshold: the flag has no effect (`status=ok`, warned as
+  ignored).
+- At/above threshold, solver succeeds: `status=forced` (distinct from `ok`
+  — the value is outside the solver's validated range), `feels_like_c`
+  populated, `warnings` says so explicitly.
+- At/above threshold, solver fails outright (no defined physiological
+  region at that temperature): falls back to `status=hazard`,
+  `feels_like_c` empty, `warnings` explains the solver failure. This can't
+  crash the process — the forced attempt is `pcall`-wrapped.
 
 ## Validation discipline — the most important convention here
 

@@ -12,7 +12,7 @@
   I     = solar irradiance striking the window surface, W/m^2
 
   This is structurally DIFFERENT from the opaque-wall sol-air model in
-  feelslike.lua: a wall absorbs at the surface and conducts inward (slow,
+  therefeel.lua: a wall absorbs at the surface and conducts inward (slow,
   governed by tau/thermal mass). A window transmits radiation through
   relatively directly, which then gets absorbed by whatever's inside
   (floor, furniture, skin) and re-radiated as longwave IR -- which the
@@ -275,7 +275,7 @@ end
   window_forcing_bump_c(irradiance_wm2, area_m2, shgc, shading_factor, room_volume_m3)
 
   Convenience: instantaneous window contribution to T_forcing, in Celsius,
-  suitable for ADDING to feelslike.lua's sol_air_temp_c() wall-based term
+  suitable for ADDING to therefeel.lua's sol_air_temp_c() wall-based term
   when a room has windows. This treats the window's heat gain as an
   effective bump added directly to that hour's forcing temperature before
   it goes into the wall's lag equation, since window transmission is much
@@ -285,7 +285,7 @@ end
 ]]
 function M.window_forcing_bump_c(irradiance_wm2, area_m2, shgc, shading_factor, room_volume_m3)
   local Q = M.window_heat_gain_w(irradiance_wm2, area_m2, shgc, shading_factor)
-  -- treat this as a 1-hour contribution (matches feelslike.lua's hourly
+  -- treat this as a 1-hour contribution (matches therefeel.lua's hourly
   -- Euler integration step) -- rise rate C/hour IS the bump for a 1h step
   return M.temp_rise_rate_c_per_hour(Q, room_volume_m3)
 end

@@ -1,17 +1,17 @@
 #!/bin/bash
 set -e
 
-OUT="feelslike_monolith.lua"
+OUT="therefeel_monolith.lua"
 
 cat > "$OUT" << 'HEADER'
 --[[
-  feelslike_monolith.lua
+  therefeel_monolith.lua
 
   Single-file build of the feels-like temperature model. Combines:
     - solar_position.lua   (sun angle geometry)
     - heatindex_extended.lua (Lu & Romps 2022 extended heat index)
     - glasshouse.lua       (window/glasshouse solar heat gain, sealed + vented)
-    - feelslike.lua        (main state machine and outdoor/indoor models)
+    - therefeel.lua        (main state machine and outdoor/indoor models)
 
   Each section below is wrapped as a local module table, matching the
   original files' structure -- this is a mechanical concatenation, not a
@@ -19,11 +19,11 @@ cat > "$OUT" << 'HEADER'
   require(). See the original individual files for full inline citations
   and derivation notes (kept intact below, just consolidated).
 
-  Usage: local fl = require("feelslike_monolith")
+  Usage: local fl = require("therefeel_monolith")
          fl.compute({ ... })  -- same API as the multi-file version
 ]]
 
-local feelslike_monolith = {}
+local therefeel_monolith = {}
 
 -- ============================================================
 -- MODULE: solar_position
@@ -59,14 +59,14 @@ echo "" >> "$OUT"
 
 cat >> "$OUT" << 'SEP3'
 -- ============================================================
--- MODULE: feelslike (main entry point)
+-- MODULE: therefeel (main entry point)
 -- ============================================================
-local feelslike = (function()
+local therefeel = (function()
 SEP3
-# feelslike.lua has `require("solar_position")`, `require("heatindex_extended")`,
+# therefeel.lua has `require("solar_position")`, `require("heatindex_extended")`,
 # `require("glasshouse")` calls that need to become plain references to the
 # already-defined local tables above, since they're no longer separate files
-tail -n +2 feelslike.lua | \
+tail -n +2 therefeel.lua | \
   sed 's/local solar_position = require("solar_position")/local solar_position = solar_position -- (defined above in this file)/' | \
   sed 's/local heatindex_ext = require("heatindex_extended")/local heatindex_ext = heatindex_extended -- (defined above in this file)/' | \
   sed 's/local glasshouse = require("glasshouse")/local glasshouse = glasshouse -- (defined above in this file)/' \
@@ -74,7 +74,7 @@ tail -n +2 feelslike.lua | \
 echo "end)()" >> "$OUT"
 echo "" >> "$OUT"
 
-echo "return feelslike" >> "$OUT"
+echo "return therefeel" >> "$OUT"
 
 echo "Build complete: $OUT"
 wc -l "$OUT"

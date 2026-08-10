@@ -1,4 +1,4 @@
-local fl = require("feelslike")
+local fl = require("therefeel")
 local hi = require("heatindex_extended")
 
 -- Real Open-Meteo data, Pekan Pahang, 2026-08-09

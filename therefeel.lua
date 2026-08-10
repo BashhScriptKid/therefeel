@@ -1,5 +1,5 @@
 --[[
-  feelslike.lua
+  therefeel.lua
 
   Four-state "feels like" temperature model.
 
@@ -77,8 +77,54 @@ local function f_to_c(f) return (f - 32) * 5 / 9 end
 local heatindex_ext = require("heatindex_extended")
 
 function M.heat_index_c(temp_c, rh)
-  local hi_c, _region = heatindex_ext.heatindex_c(temp_c, rh)
-  return hi_c
+  return heatindex_ext.heatindex_c(temp_c, rh)
+end
+
+-- ============================================================
+-- 1b. Cold-weather alternative: NWS wind chill
+--
+--    The heat index above has no wind-chill term (it's a heat-stress
+--    model -- humidity barely moves the needle in the cold, so it just
+--    converges toward plain air temperature there). This is the
+--    standard public NWS formula, opt-in via params.windchill, applied
+--    only within its documented validity range (T<=10C/50F, wind>=1.34
+--    m/s/3mph) -- outside that range it's not meaningfully different
+--    from plain air temperature either, so we don't extrapolate it.
+--    Source: NWS/JAG/TI 2001 formula, see handoff/citations.md.
+-- ============================================================
+
+M.config.wind_chill_max_temp_c = 10.0        -- NWS validity ceiling, 50F
+M.config.wind_chill_min_wind_ms = 1.34112    -- NWS validity floor, 3mph
+
+function M.wind_chill_c(temp_c, wind_ms)
+  local T_f = c_to_f(temp_c)
+  local V_mph = wind_ms * 2.236936
+  local V_pow = V_mph ^ 0.16
+  local WC_f = 35.74 + 0.6215 * T_f - 35.75 * V_pow + 0.4275 * T_f * V_pow
+  return f_to_c(WC_f)
+end
+
+-- ============================================================
+-- 1c. Indoor relative humidity derivation (opt-in)
+--
+--    direct_indoors and glasshouse both compute an indoor T_room that
+--    can run well above outdoor ambient (solar heating, sealed room).
+--    Without this, params.rh gets applied unchanged to that elevated
+--    T_room -- but RH is temperature-dependent (RH = Pv/pvstar(T)), so
+--    at roughly constant absolute moisture (no venting/moisture source)
+--    RH should actually DROP as T_room rises above the outdoor
+--    temperature the rh reading was taken at, the same way a sealed car
+--    interior feels drier than the humid air outside it. Conserving
+--    absolute vapor pressure (Pv) from outdoor conditions to T_room
+--    captures that. Opt-in via params.derive_indoor_rh, since rh is
+--    otherwise assumed to already BE the correct indoor value (a caller
+--    with a real indoor hygrometer should not have it overridden).
+-- ============================================================
+
+function M.conserved_rh_percent(rh_outdoor_pct, T_outdoor_c, T_room_c)
+  local Pv = (rh_outdoor_pct / 100.0) * heatindex_ext.pvstar_c(T_outdoor_c)
+  local rh_room_pct = 100.0 * Pv / heatindex_ext.pvstar_c(T_room_c)
+  return math.min(rh_room_pct, 100.0) -- vapor pressure can't exceed saturation
 end
 
 -- ============================================================
@@ -125,9 +171,9 @@ function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shad
 end
 
 function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cos_zenith, shaded)
-  local base = M.heat_index_c(temp_c, rh)
+  local base, region = M.heat_index_c(temp_c, rh)
   local solar = M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shaded)
-  return base + solar
+  return base + solar, region
 end
 
 -- ============================================================
@@ -136,12 +182,12 @@ end
 -- ============================================================
 
 function M.shaded_indoors_c(temp_c, rh, wind_ms)
-  local base = M.heat_index_c(temp_c, rh)
+  local base, region = M.heat_index_c(temp_c, rh)
   local effective_wind = wind_ms * M.config.indoor_wind_factor
   -- Small wind-chill-shaped relief term; only matters when effective_wind
   -- is non-trivial (i.e. user has a fan / real airflow indoors).
   local relief = effective_wind * 0.3
-  return base - relief
+  return base - relief, region
 end
 
 -- ============================================================
@@ -269,6 +315,14 @@ local glasshouse = require("glasshouse")
                                                -- NOT used for glasshouse (glazing has
                                                -- no opaque shade state -- use
                                                -- shading_factor instead, see below)
+    windchill       = true | false,           -- outdoor only: use NWS wind chill instead
+                                               -- of heat index when within its validity
+                                               -- range (temp_c<=10C, wind_ms>=1.34).
+                                               -- Heat index has no wind-chill term, so
+                                               -- without this it just converges toward
+                                               -- plain air temperature in cold weather.
+                                               -- Falls back to heat index (with a
+                                               -- warning) outside that range.
     history         = { ... }                 -- required only for indoor + shaded=false
                                                -- (direct_indoors); see lagged_room_temp_c
     worst_case_sealed_room = true | false,    -- indoor + shaded=false only: disables
@@ -287,6 +341,16 @@ local glasshouse = require("glasshouse")
                                                -- guess within a derived 7-27h range) if
                                                -- omitted. Pass a calibrated value once
                                                -- available for a specific room.
+    derive_indoor_rh        = true | false,   -- indoor+shaded=false, or glasshouse, only:
+                                               -- when set, `rh` is treated as OUTDOOR
+                                               -- relative humidity and indoor RH is
+                                               -- derived from it via conservation of
+                                               -- absolute vapor pressure as T_room rises
+                                               -- above outdoor temp (RH drops as dry-bulb
+                                               -- rises at constant moisture -- see
+                                               -- M.conserved_rh_percent). Off (default)
+                                               -- means `rh` is used as-is, i.e. assumed to
+                                               -- already BE the correct indoor value.
 
     -- glasshouse-only params (all optional, fall back to glasshouse.config defaults):
     glasshouse_vented          = true | false,  -- false (default) = sealed, worst case;
@@ -299,13 +363,24 @@ local glasshouse = require("glasshouse")
     glasshouse_U_value         = <glazing U-value, W/m^2/K>,
     glasshouse_shading_factor  = <1.0 = no shading, down to ~0.3 = heavy shading>,
     glasshouse_ach             = <sealed variant only: air changes/hour, default 1.0>,
+    forceEmitC                 = true | false,  -- glasshouse only: bypass the >=60C
+                                               -- hazard-threshold guard and attempt
+                                               -- feels_like_c anyway. May fail outright
+                                               -- (solver has no defined region above a
+                                               -- point) or succeed but be numerically
+                                               -- untrustworthy -- either way, warnings
+                                               -- will say so. Off (safe default) unless set.
   }
 
   Solar geometry (cos of zenith angle) is computed from real sun position
   given day_of_year/hour_utc/lat/lon for outdoor states. shaded/direct is
   still a user (or app-inferred) choice about what's actually overhead.
 
-  Returns: feels_like_c (number), state (string label)
+  Returns: feels_like_c (number), state (string label), warnings (array of
+  strings), region (string, one of Steadman's six thermoregulatory regions
+  "I".."VI" from the underlying heat-index solve, or "N/A" for its own
+  degenerate edge case -- see heatindex_extended.lua's REGION_DESCRIPTIONS
+  for plain-language meaning; nil on hazard, since the solver was never run)
     Note: for location="glasshouse", if the result exceeds
     glasshouse.HAZARD_THRESHOLD_C, feels_like_c is returned as nil and the
     state label indicates a hazard rather than a feels-like temperature --
@@ -315,14 +390,45 @@ function M.compute(params)
   assert(params.location == "indoor" or params.location == "outdoor" or params.location == "glasshouse",
     "params.location must be 'indoor', 'outdoor', or 'glasshouse'")
 
+  -- Each warning starts with a stable, unambiguous code token (first
+  -- space-delimited word) so callers can switch on it programmatically
+  -- instead of matching on prose. Codes are namespaced by subsystem:
+  -- GH_*      glasshouse param/hazard warnings
+  -- WALLLAG_* indoor-direct wall-lag param warnings
+  -- FORCEC_*  forceEmitC misuse warnings
+  local warnings = {}
+  local function warn_if_present(key, code, message)
+    if params[key] ~= nil then
+      table.insert(warnings, code .. ": " .. message)
+    end
+  end
+
   if params.location == "glasshouse" then
+    warn_if_present("shaded", "GH_SHADED_IGNORED",
+      "shaded has no effect for location=glasshouse; use glasshouse_shading_factor")
+    warn_if_present("history", "GH_HISTORY_IGNORED",
+      "history is indoor-direct-only (wall lag model); glasshouse uses its own equilibrium formula")
+    warn_if_present("worst_case_sealed_room", "GH_WORSTCASE_IGNORED",
+      "worst_case_sealed_room has no effect for location=glasshouse; use glasshouse_vented=false instead")
+    warn_if_present("custom_alpha", "GH_CUSTOMALPHA_IGNORED",
+      "custom_alpha has no effect for location=glasshouse; use glasshouse_shgc instead (SHGC governs glazing gain, not wall absorptivity)")
+    warn_if_present("custom_tau_hours", "GH_CUSTOMTAU_IGNORED",
+      "custom_tau_hours has no effect for location=glasshouse; glazing has negligible thermal mass")
+
+    assert(type(params.temp_c) == "number", "glasshouse requires numeric temp_c")
+    assert(type(params.rh) == "number", "glasshouse requires numeric rh")
+    assert(type(params.glasshouse_area_m2) == "number", "glasshouse requires numeric glasshouse_area_m2")
+    assert(type(params.glasshouse_volume_m3) == "number", "glasshouse requires numeric glasshouse_volume_m3")
+    assert(params.direct_wm2 ~= nil or params.irradiance_wm2 ~= nil,
+      "glasshouse requires either direct_wm2 (+ optional diffuse_wm2) or irradiance_wm2")
+
     local T_room
     local vented = params.glasshouse_vented or false
     local state = vented and "glasshouse_vented" or "glasshouse_sealed"
 
     if vented then
-      assert(params.glasshouse_floor_area_m2, "glasshouse_vented requires glasshouse_floor_area_m2")
-      assert(params.glasshouse_vent_height_m, "glasshouse_vented requires glasshouse_vent_height_m")
+      assert(type(params.glasshouse_floor_area_m2) == "number", "glasshouse_vented requires numeric glasshouse_floor_area_m2")
+      assert(type(params.glasshouse_vent_height_m) == "number", "glasshouse_vented requires numeric glasshouse_vent_height_m")
       T_room = glasshouse.glasshouse_vented_equilibrium_temp_c(
         params.direct_wm2 and (params.direct_wm2 + (params.diffuse_wm2 or 0)) or params.irradiance_wm2,
         params.temp_c,
@@ -338,35 +444,166 @@ function M.compute(params)
         params.glasshouse_ach)
     end
 
-    if glasshouse.is_hazardous(T_room) then
-      return nil, state .. "_HAZARD"
+    local effective_rh = params.rh
+    if params.derive_indoor_rh then
+      effective_rh = M.conserved_rh_percent(params.rh, params.temp_c, T_room)
+      table.insert(warnings, string.format(
+        "RHDERIVE_APPLIED: indoor RH derived from outdoor rh=%.1f%% at T_outdoor=%.1fC conserved to "
+          .. "T_room=%.1fC -> %.1f%%",
+        params.rh, params.temp_c, T_room, effective_rh))
     end
 
-    return M.heat_index_c(T_room, params.rh), state
+    local hazardous = glasshouse.is_hazardous(T_room)
+    if not hazardous then
+      warn_if_present("forceEmitC", "FORCEC_NOOP",
+        "no effect; T_room below hazard threshold, feels_like_c already computed normally")
+    end
+
+    if hazardous then
+      if params.forceEmitC then
+        -- Caller explicitly opted in to bypass the hazard guard. The
+        -- solver's physiological model has no defined region above a
+        -- point, so it can throw a hard error() there rather than
+        -- return a number -- pcall it so that failure surfaces as a
+        -- warning instead of crashing the whole compute() call.
+        local ok, hi_c, region = pcall(M.heat_index_c, T_room, effective_rh)
+        if ok then
+          table.insert(warnings, string.format(
+            "GH_HAZARD_FORCED_OOR: feels_like_c=%.6f forced past hazard threshold "
+              .. "(T_room=%.1fC >= %.1fC); value outside solver's validated range, accuracy not guaranteed",
+            hi_c, T_room, glasshouse.HAZARD_THRESHOLD_C))
+          return hi_c, state .. "_HAZARD", warnings, region
+        end
+        table.insert(warnings, string.format(
+          "GH_HAZARD_FORCE_FAILED: solver error at T_room=%.1fC (%s); no defined physiological "
+            .. "region past this point, forceEmitC cannot recover a value",
+          T_room, tostring(hi_c)))
+        return nil, state .. "_HAZARD", warnings, nil
+      end
+
+      table.insert(warnings, string.format(
+        "GH_HAZARD_OMITTED: T_room=%.1fC >= %.1fC hazard threshold; solver has no defined region "
+          .. "past this point, feels_like_c omitted (retry with forceEmitC=true to attempt anyway)",
+        T_room, glasshouse.HAZARD_THRESHOLD_C))
+      return nil, state .. "_HAZARD", warnings, nil
+    end
+
+    local hi_c, region = M.heat_index_c(T_room, effective_rh)
+    return hi_c, state, warnings, region
   end
 
+  -- Note: glasshouse-only geometry/glazing params (glasshouse_area_m2,
+  -- glasshouse_shgc, etc.) are silently ignored here if present -- that's
+  -- much more likely a caller passing a fixed superset of fields (e.g. a
+  -- form or struct that always populates every possible key) than someone
+  -- under a genuine misconception about how the model works, so it's not
+  -- worth erroring on. Contrast with `shaded`/history/etc. below, which
+  -- DO get rejected loudly, because passing those in the wrong place
+  -- signals a likely misunderstanding of which physical mechanism applies
+  -- where (see the glasshouse branch above for the same reasoning in
+  -- reverse).
+
+  assert(type(params.temp_c) == "number" or params.location == "indoor",
+    "outdoor requires numeric temp_c") -- indoor+direct doesn't need temp_c (uses history instead)
+  assert(type(params.rh) == "number", params.location .. " requires numeric rh")
   assert(params.shaded ~= nil, "params.shaded must be true or false (user-set)")
+
+  warn_if_present("forceEmitC", "FORCEC_WRONG_LOCATION",
+    "forceEmitC only applies to location=glasshouse; ignored")
+
+  if params.location == "indoor" then
+    warn_if_present("windchill", "WINDCHILL_WRONG_LOCATION",
+      "windchill only applies to location=outdoor; ignored")
+  end
+
+  -- history/worst_case_sealed_room/custom_alpha/custom_tau_hours only apply
+  -- to indoor+direct (the wall lag model). Warn (don't reject) if present
+  -- elsewhere -- could be a genuine misconception about which state uses
+  -- which mechanism, but could just as easily be a caller/IPC wrapper that
+  -- always populates a fixed superset of fields regardless of state. Either
+  -- way it doesn't impede computing a real answer, so surface it as a
+  -- warning the caller can inspect rather than aborting the whole call.
+  local applies_to_indoor_direct = (params.location == "indoor" and params.shaded == false)
+  if not applies_to_indoor_direct then
+    local wall_lag_codes = {
+      history                 = "WALLLAG_HISTORY_IGNORED",
+      worst_case_sealed_room  = "WALLLAG_WORSTCASE_IGNORED",
+      custom_alpha            = "WALLLAG_CUSTOMALPHA_IGNORED",
+      custom_tau_hours        = "WALLLAG_CUSTOMTAU_IGNORED",
+    }
+    for _, k in ipairs({"history", "worst_case_sealed_room", "custom_alpha", "custom_tau_hours"}) do
+      warn_if_present(k, wall_lag_codes[k],
+        k .. " is indoor-direct-only (location=indoor, shaded=false); ignored outside that state")
+    end
+    warn_if_present("derive_indoor_rh", "RHDERIVE_WRONG_STATE",
+      "derive_indoor_rh only applies to location=indoor with shaded=false, or location=glasshouse; ignored here")
+  end
 
   local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
 
-  local feels_like_c
+  local feels_like_c, region
 
   if params.location == "outdoor" then
+    assert(type(params.wind_ms) == "number", "outdoor requires numeric wind_ms")
+    assert(type(params.direct_wm2) == "number", "outdoor requires numeric direct_wm2")
+    assert(type(params.diffuse_wm2) == "number", "outdoor requires numeric diffuse_wm2")
+    assert(type(params.day_of_year) == "number", "outdoor requires numeric day_of_year")
+    assert(type(params.hour_utc) == "number", "outdoor requires numeric hour_utc")
+    assert(type(params.lat_deg) == "number", "outdoor requires numeric lat_deg")
+    assert(type(params.lon_deg) == "number", "outdoor requires numeric lon_deg")
+
     local cos_zenith = solar_position.cos_zenith_clamped(
       params.day_of_year, params.hour_utc, params.lat_deg, params.lon_deg)
-    feels_like_c = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-      params.direct_wm2, params.diffuse_wm2, cos_zenith, params.shaded)
+
+    if params.windchill then
+      local applicable = params.temp_c <= M.config.wind_chill_max_temp_c
+        and params.wind_ms >= M.config.wind_chill_min_wind_ms
+      if applicable then
+        local base = M.wind_chill_c(params.temp_c, params.wind_ms)
+        local solar = M.solar_correction_c(params.direct_wm2, params.diffuse_wm2,
+          params.wind_ms, cos_zenith, params.shaded)
+        feels_like_c = base + solar
+        region = nil -- wind chill doesn't come from the heat-index solver, no region applies
+        table.insert(warnings, string.format(
+          "WINDCHILL_APPLIED: feels_like_c uses NWS wind chill, not heat index "
+            .. "(temp_c=%.1fC <= %.1fC, wind_ms=%.2f >= %.2f); region is not applicable",
+          params.temp_c, M.config.wind_chill_max_temp_c, params.wind_ms, M.config.wind_chill_min_wind_ms))
+      else
+        local reason = (params.temp_c > M.config.wind_chill_max_temp_c)
+          and string.format("temp_c=%.1fC > %.1fC validity ceiling", params.temp_c, M.config.wind_chill_max_temp_c)
+          or string.format("wind_ms=%.2f < %.2f validity floor", params.wind_ms, M.config.wind_chill_min_wind_ms)
+        table.insert(warnings, "WINDCHILL_NOOP: outside NWS formula's validity range (" .. reason
+          .. "); computed via heat index instead")
+        feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
+          params.direct_wm2, params.diffuse_wm2, cos_zenith, params.shaded)
+      end
+    else
+      feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
+        params.direct_wm2, params.diffuse_wm2, cos_zenith, params.shaded)
+    end
 
   else -- indoor
     if params.shaded then
-      feels_like_c = M.shaded_indoors_c(params.temp_c, params.rh, params.wind_ms)
+      assert(type(params.temp_c) == "number", "shaded indoors requires numeric temp_c")
+      assert(type(params.wind_ms) == "number", "shaded indoors requires numeric wind_ms")
+      feels_like_c, region = M.shaded_indoors_c(params.temp_c, params.rh, params.wind_ms)
     else
       assert(params.history, "direct_indoors requires params.history (past irradiance/ambient data)")
-      feels_like_c = M.direct_indoors_c(params.rh, params.history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours)
+      local T_room = M.lagged_room_temp_c(params.history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours)
+      local effective_rh = params.rh
+      if params.derive_indoor_rh then
+        local T_outdoor_c = params.history[#params.history].ambient_c -- most recent reading
+        effective_rh = M.conserved_rh_percent(params.rh, T_outdoor_c, T_room)
+        table.insert(warnings, string.format(
+          "RHDERIVE_APPLIED: indoor RH derived from outdoor rh=%.1f%% at T_outdoor=%.1fC conserved to "
+            .. "T_room=%.1fC -> %.1f%%",
+          params.rh, T_outdoor_c, T_room, effective_rh))
+      end
+      feels_like_c, region = M.heat_index_c(T_room, effective_rh)
     end
   end
 
-  return feels_like_c, state
+  return feels_like_c, state, warnings, region
 end
 
 return M

@@ -19,7 +19,7 @@
 
   All temperatures in Kelvin internally, matching the original source.
   Wrapper functions at the bottom convert to/from Celsius for use
-  alongside feelslike.lua.
+  alongside therefeel.lua.
 ]]
 
 local H = {}
@@ -287,7 +287,7 @@ function H.heatindex_kelvin(Ta, RH)
 end
 
 -- ============================================================
--- Convenience wrapper: Celsius in/out, matching feelslike.lua's units
+-- Convenience wrapper: Celsius in/out, matching therefeel.lua's units
 -- ============================================================
 
 --[[
@@ -304,5 +304,31 @@ function H.heatindex_c(temp_c, rh_percent)
   local T_k, region = H.heatindex_kelvin(Ta, RH)
   return T_k - 273.15, region
 end
+
+--[[
+  pvstar_c(temp_c)
+
+  Saturation vapor pressure (Pa) at the given temperature (Celsius).
+  Public wrapper around the internal Clausius-Clapeyron pvstar() used by
+  the solver above -- exposed so other modules (e.g. therefeel.lua's
+  indoor-RH derivation) can reuse the exact same vapor-pressure physics
+  rather than introducing a second, inconsistent formula.
+]]
+function H.pvstar_c(temp_c)
+  return pvstar(temp_c + 273.15)
+end
+
+-- Plain-language descriptions of Steadman's (1979) six thermoregulatory
+-- regions, per handoff/technical_report.md (kept in sync with that file --
+-- it's the reviewed source for this wording, not just inline commentary).
+H.REGION_DESCRIPTIONS = {
+  ["I"]   = "comfortable, clothed, minimal active sweating",
+  ["II"]  = "clothed, sweating engaged, coping",
+  ["III"] = "clothed, sweating engaged, coping",
+  ["IV"]  = "unclothed-equivalent exposure needed to maintain equilibrium",
+  ["V"]   = "sweat/skin vapor pressure saturation; evaporative cooling capacity exhausted",
+  ["VI"]  = "no equilibrium exists; core body temperature rises over time rather than stabilizing",
+  ["N/A"] = "not applicable (degenerate zero-temperature input)",
+}
 
 return H

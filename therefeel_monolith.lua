@@ -1,14 +1,14 @@
 --[[
-  feelslike_monolith.lua
+  therefeel_monolith.lua
 
   Single-file build combining solar_position, heatindex_extended,
-  glasshouse, and feelslike into one module. Mechanically assembled from
+  glasshouse, and therefeel into one module. Mechanically assembled from
   the four source files (renamed internal module tables to avoid
   collisions, otherwise unmodified) -- behavior is identical to using
   them separately via require(). See the individual files for full
   inline citations and derivation notes.
 
-  Usage: local fl = require("feelslike_monolith")
+  Usage: local fl = require("therefeel_monolith")
          fl.compute({ ... })
 ]]
 
@@ -326,7 +326,7 @@ function hi_mod.heatindex_kelvin(Ta, RH)
 end
 
 -- ============================================================
--- Convenience wrapper: Celsius in/out, matching feelslike.lua's units
+-- Convenience wrapper: Celsius in/out, matching therefeel.lua's units
 -- ============================================================
 
 --[[
@@ -587,7 +587,7 @@ end
   window_forcing_bump_c(irradiance_wm2, area_m2, shgc, shading_factor, room_volume_m3)
 
   Convenience: instantaneous window contribution to T_forcing, in Celsius,
-  suitable for ADDING to feelslike.lua's sol_air_temp_c() wall-based term
+  suitable for ADDING to therefeel.lua's sol_air_temp_c() wall-based term
   when a room has windows. This treats the window's heat gain as an
   effective bump added directly to that hour's forcing temperature before
   it goes into the wall's lag equation, since window transmission is much
@@ -597,13 +597,13 @@ end
 ]]
 function gh_mod.window_forcing_bump_c(irradiance_wm2, area_m2, shgc, shading_factor, room_volume_m3)
   local Q = gh_mod.window_heat_gain_w(irradiance_wm2, area_m2, shgc, shading_factor)
-  -- treat this as a 1-hour contribution (matches feelslike.lua's hourly
+  -- treat this as a 1-hour contribution (matches therefeel.lua's hourly
   -- Euler integration step) -- rise rate C/hour IS the bump for a 1h step
   return gh_mod.temp_rise_rate_c_per_hour(Q, room_volume_m3)
 end
 
 -- ============================================================
--- MODULE: feelslike
+-- MODULE: therefeel
 -- ============================================================
 local fl_mod = {}
 -- ============================================================

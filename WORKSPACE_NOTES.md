@@ -4,22 +4,24 @@ Bundled as-is, warts included. A few things worth knowing before you touch this:
 
 ## File staleness / duplication
 
-- `feelslike.lua`, `glasshouse.lua`, `heatindex_extended.lua`,
+- `therefeel.lua`, `glasshouse.lua`, `heatindex_extended.lua`,
   `solar_position.lua` are the actual **source of truth** modules.
-- `feelslike_monolith.lua` and `feelslike_cli.lua` are older
-  mechanically-assembled single-file builds — **stale**, predate the
-  latest `feelslike.lua` changes (custom_alpha/custom_tau_hours,
-  validation warnings system). Treat as historical artifacts, not
-  something to build on.
-- `feelslike_ipc.lua` is the **current, live single-file build** — the
-  one the compiled `feelslike_ipc` binary is built from. It is a
-  separately-maintained copy of the multi-file modules concatenated
-  together, NOT auto-generated from them. **If you edit
-  `feelslike.lua`, the change does not propagate to `feelslike_ipc.lua`
-  automatically** — you'd need to either re-run `build_monolith.sh`
-  (adapted for the IPC entry point) or manually re-sync.
+- `therefeel_monolith.lua` is an older mechanically-assembled
+  single-file build — **stale**, predates the latest `therefeel.lua`
+  changes (custom_alpha/custom_tau_hours, validation warnings system).
+  Treat as a historical artifact, not something to build on.
+  (`therefeel_cli.lua`, an even earlier demo CLI, has been removed —
+  it was superseded by the IPC CLI (`therefeel_ipc`) and no longer
+  served any purpose.)
+- `ipc_entry.lua` is the **live CLI entry point** for the compiled
+  `therefeel_ipc` binary. It's a normal `require("therefeel")`-based
+  module, built together with the four source-of-truth modules via
+  `luastatic`'s multi-file support (no separate concatenation step, no
+  manual re-sync needed — editing `therefeel.lua` just takes effect on
+  the next build). The old hand-maintained `therefeel_ipc.lua`
+  concatenation has been removed.
 - `wall_fd.lua` is a **standalone, not-yet-integrated module** — not
-  merged into `feelslike.lua` or `feelslike_ipc.lua` at all yet. See
+  merged into `therefeel.lua` or wired into the IPC CLI at all yet. See
   `handoff/HANDOFF.md`, live task #2, for why (known coupling bug,
   physically inverted layer profile on real data) and what's needed
   before merging it in.
@@ -35,7 +37,8 @@ Bundled as-is, warts included. A few things worth knowing before you touch this:
 ## Rebuilding the compiled binary
 
 ```bash
-lua5.4 luastatic.lua feelslike_ipc.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
+  solar_position.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
 ```
 
 Requires `liblua5.4-dev` installed (`apt-get install liblua5.4-dev` on

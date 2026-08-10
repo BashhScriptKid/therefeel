@@ -1,8 +1,8 @@
-local fl = require("feelslike")
+local fl = require("therefeel")
 
 local function line() print(string.rep("-", 60)) end
 
-print("feelslike.lua demo — Pekan, Pahang-ish conditions")
+print("therefeel.lua demo — Pekan, Pahang-ish conditions")
 line()
 
 -- Rough Pekan solar noon (near-equatorial, so this barely shifts

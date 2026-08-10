@@ -102,6 +102,49 @@ technical report) and as color/explanation in conversational discussion
 of why the model's outputs can look surprising relative to standard
 heat index expectations.
 
+## Cold-weather model (wind chill)
+
+**National Weather Service / Joint Action Group for Temperature Indices
+(JAG/TI) (2001).** Wind chill temperature index, adopted operationally
+by the US NWS and Environment Canada in 2001.
+`WC = 35.74 + 0.6215T − 35.75V^0.16 + 0.4275TV^0.16` (T in °F, V in mph).
+
+- Standard public formula, not derived independently. Used verbatim in
+  `M.wind_chill_c` (`therefeel.lua`), gated to its documented validity
+  range (T<=10°C/50°F, wind>=1.34 m/s/3mph — `M.config.wind_chill_max_temp_c`
+  /`wind_chill_min_wind_ms`) via the opt-in `params.windchill` flag.
+  Cross-checked against a real AccuWeather RealFeel reading (-5°C
+  actual, 13 km/h wind, RealFeel -9°C reported) during development: the
+  formula predicted -10.1°C for the same conditions, within ~1°C of the
+  proprietary commercial figure. Primary text not directly accessed;
+  formula and validity bounds taken from the NWS's own public
+  wind-chill documentation, which is the standard secondary citation
+  for this formula (the JAG/TI report itself is not freely republished).
+
+## Indoor relative humidity derivation
+
+**Conservation of absolute vapor pressure** — standard psychrometric
+identity, not a novel derivation: at constant absolute moisture content
+(no venting/moisture source), `RH = Pv / pvstar(T)` means relative
+humidity necessarily drops as dry-bulb temperature rises, since
+`pvstar(T)` (saturation vapor pressure) increases sharply with
+temperature. This is the same effect behind a sealed car interior
+feeling drier than the humid air outside it once sun-heated.
+
+- Implemented as `M.conserved_rh_percent` (`therefeel.lua`), reusing
+  `heatindex_extended.lua`'s own `pvstar_c` (the Clausius-Clapeyron
+  saturation vapor pressure function the Lu-Romps solver already uses
+  internally) rather than introducing a second vapor-pressure formula.
+  Opt-in via `params.derive_indoor_rh` for `direct_indoors` and
+  `glasshouse`, the two states with a computed `T_room` distinct from
+  outdoor ambient. Sanity-checked against a known HVAC rule of thumb
+  (~2-3% RH drop per °C near room temperature — a 1°C rise at 50% RH
+  gave 47.1%, in range) and shown to correct a real overstatement bug:
+  one existing worked example (`real_indoor_now.lua`) was applying an
+  unadjusted outdoor RH reading to a solar-heated `T_room`, which this
+  derivation corrected from feels_like_c=61.8°C to 39.8°C for the same
+  inputs.
+
 ## Solar geometry
 
 **NOAA Global Monitoring Laboratory.** "Solar Calculator" methodology
@@ -125,7 +168,7 @@ found via web search.
 **Sol-air temperature concept** — standard building-physics/HVAC-load
 concept (an equivalent outdoor air temperature producing the same wall
 heat gain as actual irradiance plus convection). Widely documented in
-HVAC engineering references; used in `feelslike.lua`'s
+HVAC engineering references; used in `therefeel.lua`'s
 `sol_air_temp_c()`. Not attributed to a single primary paper; treated
 as standard field knowledge, consistent with its presence across
 multiple independent building-energy references found during search.

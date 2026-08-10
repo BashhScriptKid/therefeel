@@ -3,7 +3,7 @@
 
   Multi-layer finite-difference wall conduction model.
 
-  Replaces feelslike.lua's single-lumped-node sol_air_temp_c/tau model with
+  Replaces therefeel.lua's single-lumped-node sol_air_temp_c/tau model with
   a real discretized transient heat conduction solve: the wall is split
   into N layers, and each layer only exchanges heat with its immediate
   neighbors per timestep (an explicit finite-difference scheme for the
@@ -167,7 +167,7 @@ end
 --[[
   simulate_room_temp_c(history, wall_params)
 
-  Drop-in-ish replacement for feelslike.lua's lagged_room_temp_c, but
+  Drop-in-ish replacement for therefeel.lua's lagged_room_temp_c, but
   using the multi-layer FD wall instead of a single lumped tau.
 
   history: same shape as before -- array of {ambient_c, irradiance_wm2},
@@ -181,7 +181,7 @@ end
   Returns final room air temperature (C) -- room air is treated as a
   well-mixed node exchanging with the wall's innermost layer AND
   (unless worst_case) with outdoor air via the same infiltration term
-  used in feelslike.lua, applied per-hour alongside the wall step.
+  used in therefeel.lua, applied per-hour alongside the wall step.
 ]]
 function M.simulate_room_temp_c(history, wall_params)
   assert(#history >= 2, "need at least 2 history points to simulate")
@@ -208,14 +208,14 @@ function M.simulate_room_temp_c(history, wall_params)
     local sample = history[i]
 
     -- sol-air forcing temperature at the outside face, same formula as
-    -- feelslike.lua's sol_air_temp_c
+    -- therefeel.lua's sol_air_temp_c
     local T_forcing = sample.ambient_c + (alpha * sample.irradiance_wm2) / h_outside
 
     local T_inner_layer = M.step(wall, T_forcing, T_room, dt_seconds, h_outside, h_inside)
 
     -- room air update: conducts from the wall's inner face, plus
     -- optional infiltration toward outdoor ambient (same mechanism as
-    -- feelslike.lua's worst_case toggle)
+    -- therefeel.lua's worst_case toggle)
     local room_dt_hours = dt_seconds / 3600
     local wall_pull = (room_dt_hours / 1.0) * (T_inner_layer - T_room) * 0.5 -- damping factor,
                                                                                -- room air has its

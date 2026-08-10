@@ -1,4 +1,4 @@
-local fl = require("feelslike")
+local fl = require("therefeel")
 local hi = require("heatindex_extended")
 
 -- Full time/temp/irradiance arrays from the real Open-Meteo pull (Aug 8-9 relevant slice)
@@ -40,14 +40,20 @@ print(string.format("Lagged T_room at 01:00: %.2fC", T_room))
 print(string.format("Instantaneous sol-air temp at 01:00 (irr=0, so = ambient): %.2fC", T_sol_air_now))
 print()
 
+-- RH_estimate above is an OUTDOOR estimate, not a real indoor reading --
+-- derive_indoor_rh=true tells compute() to treat it as such and conserve
+-- absolute vapor pressure into the solar-heated T_room above, rather than
+-- applying the outdoor RH unchanged to a much hotter room (see
+-- handoff/citations.md, "Indoor relative humidity derivation").
 local fl_indoor_direct, s_indoor = fl.compute({
   rh = RH_estimate, wind_ms = 0,
   direct_wm2 = 0, diffuse_wm2 = 0, -- unused by direct_indoors_c directly, kept for signature consistency
   day_of_year = 221, hour_utc = (1 - 8), lat_deg = 3.4886, lon_deg = 103.3975,
   location = "indoor", shaded = false,
   history = history,
+  derive_indoor_rh = true,
 })
-print(string.format("[%s] 01:00 real conditions (RH estimated at %d%%) -> feels like %.1fC", s_indoor, RH_estimate, fl_indoor_direct))
+print(string.format("[%s] 01:00 real conditions (outdoor RH estimated at %d%%) -> feels like %.1fC", s_indoor, RH_estimate, fl_indoor_direct))
 print()
 
 -- Compare against shaded_indoors and base heat index at the same instant, for context

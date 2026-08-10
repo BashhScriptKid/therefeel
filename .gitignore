@@ -1,7 +1,6 @@
 # Compiled luastatic binaries — reproducible from source, see CLAUDE.md
-feelslike_ipc
-feelslike_cli
-feelslike_monolith
+therefeel_ipc
+therefeel_monolith
 
 # Generated mid-build by luastatic
 *.luastatic.c

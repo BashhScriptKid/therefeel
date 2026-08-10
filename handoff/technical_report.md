@@ -53,11 +53,17 @@ the Lu & Romps model instead.
 ### 2.2 NWS Wind Chill
 
 Publicly documented, standard formula
-(`WC = 35.74 + 0.6215T − 35.75V^0.16 + 0.4275TV^0.16`). Not directly used
-in this model, since none of the five exposure states are in the wind
-chill's applicable temperature range (≤10°C, ≤50°F) for the tropical use
-case this project was built around, but retained here as a reference
-point for what a fully public alternative formula looks like.
+(`WC = 35.74 + 0.6215T − 35.75V^0.16 + 0.4275TV^0.16`). Originally not
+used in this model, since none of the five exposure states were built
+with the tropical use case's cold-weather range (≤10°C, ≤50°F) in mind.
+Since implemented as an opt-in (`params.windchill`) alternative to the
+heat index for outdoor states within that range — the heat index has no
+wind term at all and just converges toward plain air temperature in the
+cold, which a real cold-weather comparison (a live AccuWeather RealFeel
+reading, -5°C actual / 13 km/h wind / RealFeel -9°C) showed clearly: this
+formula predicts -10.1°C for the same conditions, within ~1°C of the
+proprietary commercial figure, versus this project's heat-index-only
+output of -5.3°C for the same inputs.
 
 ### 2.3 AccuWeather RealFeel, Google Weather feels-like
 

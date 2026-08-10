@@ -1,4 +1,4 @@
-local fl = require("feelslike")
+local fl = require("therefeel")
 local hi = require("heatindex_extended")
 local sp = require("solar_position")
 
