@@ -160,12 +160,37 @@ against real external references**, not by code review alone:
   not "matches to within 0.07°C" — don't restate the tighter, wrong
   version of this in future summaries.
 - Base heat index numbers cross-checked against Lu & Romps' own
-  published example (100°F/65% RH → 153°F) and against real Japan 2026
-  heatwave disaster reporting (kokushobi, 90% of heatstroke deaths
-  occurring indoors) and real UK 2026 heatwave Met Office humidity data
-  (confirmed 70%+ RH, explicitly flagged by their Deputy Chief
-  Forecaster as atypical) — numbers matched the severity implied by
-  real death tolls.
+  published example (100°F/65% RH → 153°F), against real UK 2026
+  heatwave Met Office humidity data (confirmed 70%+ RH, explicitly
+  flagged by their Deputy Chief Forecaster as atypical), and against
+  real Japan 2026 heatwave data — originally cited vaguely (kokushobi,
+  90% of heatstroke deaths occurring indoors, source not preserved);
+  replaced 2026-08-10 with a concrete, reproducible real event:
+  Hamamatsu, Japan, 2026-07-23, which tied Japan's all-time temperature
+  record (41.1°C reported; Open-Meteo's archive API shows a 41.6°C
+  hourly peak for the same day/location). Real 12h hourly history
+  pulled for that day and fed through `direct_indoors`: sealed
+  T_room=47.6°C (feels_like_c=49.2°C), ventilated T_room=47.3°C
+  (feels_like_c=48.8°C) — severe, consistent with why that real event
+  was genuinely dangerous, but NOT anywhere near an unverified ~66°C
+  figure an earlier, different Claude session had reportedly presented
+  as a feels-like output for a comparable case. That earlier number was
+  most likely `T_forcing` (the internal ASHRAE sol-air/wall-surface
+  equivalent temperature used only to drive conduction into the wall —
+  confirmed today to independently reach 67.6°C at this same real
+  event's peak hour, which is unremarkable for a sunlit wall surface but
+  was never meant to represent human-perceived "feels like") presented
+  under the wrong label, further defended at the time by noting that
+  the resulting indoor number exceeded outdoor and calling that
+  consistent with the 90%-indoor-death statistic. That defense doesn't
+  hold: the death statistic is about cumulative indoor exposure time for
+  vulnerable people, not a claim that any specific model's indoor peak
+  must numerically exceed its outdoor peak — matching a real statistic's
+  *direction* is not validation of a specific number's *magnitude*, and
+  should not be used to wave off an unchecked value. Keep the real
+  Hamamatsu numbers above as the live reference for this case; treat
+  any future indoor-heat-Japan check as validated against them, not
+  against the earlier unreproducible figure.
 - **The FD wall model (live task #2) was caught failing this same way**
   — see below, physically backwards layer profile on real oscillating
   data despite passing a controlled constant-forcing test.
@@ -198,6 +223,14 @@ against real external references**, not by code review alone:
   behavior are all real and mutually inconsistent; picking one would
   impose an opinionated behavioral assumption a caller should supply
   themselves, not have baked into the physics library).
+- **New: `hi_temp_c`/`lo_temp_c` fallback for `direct_indoors`**
+  (`M.synthetic_history_from_hilo`) for callers without real hourly
+  data — fabricated, always warns (`WALLLAG_SYNTHETIC_HISTORY_USED`),
+  optional `cloud_cover_percent` narrows it. Full reasoning/caveats in
+  the function's own doc comment, not repeated here. When validating
+  real events going forward, also check computed values against that
+  day's actual reported hi/lo, not just hourly data, as a cheap extra
+  sanity check.
 
 **Whenever possible, get real data (Open-Meteo `hourly` API, actual
 weather station output) rather than synthetic/invented test data** —

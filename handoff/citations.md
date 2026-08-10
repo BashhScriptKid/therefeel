@@ -271,9 +271,19 @@ original web-search tool calls made during the project if needed.
 
 **Reporting on Japan's 2026 summer heat events** (kokushobi
 classification, heatstroke hospitalization/death statistics, indoor
-death proportion) — sourced via web search during the project; specific
-outlet/article not preserved in this document, retrievable via the
-original tool calls if needed.
+death proportion) — originally sourced via web search without a
+preserved specific outlet/article. Replaced 2026-08-10 with a concrete,
+reproducible reference point: Hamamatsu, Japan tied the country's
+all-time temperature record (41.1°C) on 2026-07-23, part of a reported
+five-day streak of 40°C+ days (2026-07-21 through 2026-07-25) — real
+event, multiple outlets (TechTimes, The Watchers, Japan Up Magazine).
+Real hourly weather data for that day/location pulled directly from
+Open-Meteo's historical archive API
+(archive-api.open-meteo.com/v1/archive, no key needed, arbitrary
+historical date ranges) rather than a news estimate — shows a 41.6°C
+peak, consistent with the reported record. See handoff/HANDOFF.md's
+validation-methodology section for the resulting real `direct_indoors`
+check against this event.
 
 ## License references
 

@@ -300,6 +300,88 @@ M.config.infiltration_time_constant_hours = 4.0  -- how fast T_room chases outdo
   Returns T_room in Celsius at the final (current) timestep.
 ]]
 --[[
+  synthetic_history_from_hilo(hi_c, lo_c, day_of_year, hour_utc, lat_deg, lon_deg,
+                               cloud_cover_percent)
+
+  *** ALWAYS emits WALLLAG_SYNTHETIC_HISTORY_USED when used (see compute())
+  -- do not silently trust this path. ***
+
+  Approximates a 12h {ambient_c, irradiance_wm2} history from just a
+  day's forecast high/low, for callers who don't have real hourly data
+  (see handoff/HANDOFF.md 2026-08-10 discussion). This is fabricated
+  data, not measured -- it exists as a lower-accessibility-bar fallback,
+  not a recommended default. Real hourly history (Open-Meteo or
+  equivalent) should always be preferred when available.
+
+  Deliberately NOT a naive symmetric sine between hi and lo -- this
+  project already has a real, documented bug from exactly that shape
+  (a symmetric cosine curve accidentally pinning "current" to the
+  hottest synthetic sample). Two things this does instead, both real,
+  citable simplifications rather than arbitrary choices:
+    1. Temperature peaks ~3h after local solar noon, not AT solar noon
+       -- a well-known real effect (atmospheric thermal lag: peak air
+       temperature trails peak solar input) rather than a symmetric
+       curve centered on the sun's actual position.
+    2. Irradiance is derived from REAL solar geometry
+       (solar_position.cos_zenith_clamped) scaled by a simple clear-sky
+       approximation (~1000 W/m2 * cos_zenith, a common rough clear-sky
+       rule of thumb -- NOT a real measured value).
+
+  cloud_cover_percent (optional, 0-100, default 0/clear sky): scales the
+  clear-sky irradiance proxy via Kasten & Czeplak (1980, Solar Energy
+  24:177-189): clear_sky_fraction = 1 - 0.75*(cloud_fraction)^3.4 -- NOT
+  a naive linear (1 - cloud/100) reduction. Tested 2026-08-11 against
+  real cloud data from two real days: a linear version was tried first
+  and badly OVERSHOT at high cloud fractions (real clouds are often
+  thin/broken enough to still transmit most radiation even when "cloud
+  cover %" -- sky area covered, not opacity -- reads high; verified
+  against a real ~96%-cloud Mumbai monsoon day where linear undershot
+  the true room temp by ~15.5C, worse than omitting cloud cover
+  entirely). The Kasten-Czeplak version roughly halves that gap
+  (~8.6C on the same Mumbai day) and is a no-op-ish improvement on a
+  real mostly-clear Miami day (as expected -- low cloud fractions barely
+  attenuate under a cubic power law). Still real, unresolved error:
+  ~8-9C on genuinely heavy/uniform cloud days, smaller on clear/light
+  cloud. Omitting cloud_cover_percent entirely defaults to clear-sky,
+  which also has a real measured gap (~11C, on an actual clear-sky
+  record-heat day -- see handoff/HANDOFF.md 2026-08-10/11 discussion
+  for both real test cases and their numbers). Still fundamentally
+  fabricated either way: no real day is a clean cosine, and cloud cover
+  (when supplied) is applied as a flat daily scalar across all 12 hours,
+  not hour-by-hour real cloud data -- an uneven cloud day (partly cloudy
+  with brief heavy spells) won't be captured well by a single average.
+]]
+function M.synthetic_history_from_hilo(hi_c, lo_c, day_of_year, hour_utc, lat_deg, lon_deg, cloud_cover_percent)
+  local mean_c = (hi_c + lo_c) / 2.0
+  local amplitude_c = (hi_c - lo_c) / 2.0
+  local peak_solar_hour = 15.0 -- 3pm local solar time, real afternoon thermal-lag offset
+  -- Kasten & Czeplak (1980), Solar Energy 24:177-189: clear-sky index =
+  -- 1 - 0.75*N^3.4 (N = cloud fraction 0-1, coefficient 0.75 = their
+  -- all-cloud-types average). NOT a naive linear (1-N) reduction --
+  -- tested 2026-08-11 against real Mumbai/Miami cloud data and linear
+  -- badly overshot at high cloud fractions (real clouds are often thin/
+  -- broken enough to still transmit most radiation even when "cloud
+  -- cover %" -- sky area covered, not opacity -- is high).
+  local cloud_fraction = (cloud_cover_percent or 0) / 100.0
+  local clear_sky_fraction = 1.0 - 0.75 * (cloud_fraction ^ 3.4)
+
+  local history = {}
+  for i = 1, 12 do
+    local hours_ago = 12 - i
+    local h_utc = hour_utc - hours_ago
+    local solar_hour = (h_utc + lon_deg / 15.0) % 24.0
+
+    local temp_c = mean_c + amplitude_c * math.cos((solar_hour - peak_solar_hour) / 24.0 * 2 * math.pi)
+
+    local cos_zenith = solar_position.cos_zenith_clamped(day_of_year, h_utc, lat_deg, lon_deg)
+    local irradiance_wm2 = 1000.0 * cos_zenith * clear_sky_fraction -- rough clear-sky proxy, see doc comment above
+
+    history[i] = { ambient_c = temp_c, irradiance_wm2 = irradiance_wm2 }
+  end
+  return history
+end
+
+--[[
   lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
 
   custom_tau_hours (optional): override the wall thermal time constant.
@@ -396,7 +478,25 @@ local glasshouse = require("glasshouse")
                                                -- supported (not a relevant posture for
                                                -- this project's outdoor states).
     history         = { ... }                 -- required only for indoor + shaded=false
-                                               -- (direct_indoors); see lagged_room_temp_c
+                                               -- (direct_indoors); see lagged_room_temp_c.
+                                               -- PREFERRED over hi_temp_c/lo_temp_c below --
+                                               -- real hourly data, not fabricated.
+    hi_temp_c, lo_temp_c = <C, C>,            -- indoor + shaded=false only, ALTERNATIVE to
+                                               -- history: day's forecast high/low, used to
+                                               -- fabricate an approximate 12h history (see
+                                               -- M.synthetic_history_from_hilo) for callers
+                                               -- without real hourly data. Both required
+                                               -- together if used. Always triggers
+                                               -- WALLLAG_SYNTHETIC_HISTORY_USED. Requires
+                                               -- day_of_year/hour_utc/lat_deg/lon_deg too
+                                               -- (to shape the curve). Ignored if history
+                                               -- is also given.
+    cloud_cover_percent = <0-100, optional>,  -- indoor + shaded=false + hi_temp_c/lo_temp_c
+                                               -- only: scales the hi/lo fallback's clear-sky
+                                               -- irradiance proxy down. Defaults to 0 (clear
+                                               -- sky) if omitted -- the single biggest lever
+                                               -- for narrowing that approximation; see
+                                               -- synthetic_history_from_hilo's doc comment.
     worst_case_sealed_room = true | false,    -- indoor + shaded=false only: disables
                                                -- infiltration for a fully sealed room
     custom_alpha            = <0-1, optional> -- indoor + shaded=false only: override
@@ -617,8 +717,11 @@ function M.compute(params)
       custom_alpha            = "WALLLAG_CUSTOMALPHA_IGNORED",
       custom_tau_hours        = "WALLLAG_CUSTOMTAU_IGNORED",
       custom_infiltration_tau_hours = "WALLLAG_CUSTOMINFILTAU_IGNORED",
+      hi_temp_c               = "WALLLAG_HILO_IGNORED",
+      lo_temp_c               = "WALLLAG_HILO_IGNORED",
     }
-    for _, k in ipairs({"history", "worst_case_sealed_room", "custom_alpha", "custom_tau_hours", "custom_infiltration_tau_hours"}) do
+    for _, k in ipairs({"history", "worst_case_sealed_room", "custom_alpha", "custom_tau_hours",
+        "custom_infiltration_tau_hours", "hi_temp_c", "lo_temp_c"}) do
       warn_if_present(k, wall_lag_codes[k],
         k .. " is indoor-direct-only (location=indoor, shaded=false); ignored outside that state")
     end
@@ -683,11 +786,33 @@ function M.compute(params)
       assert(type(params.wind_ms) == "number", "shaded indoors requires numeric wind_ms")
       feels_like_c, region = M.shaded_indoors_c(params.temp_c, params.rh, params.wind_ms)
     else
-      assert(params.history, "direct_indoors requires params.history (past irradiance/ambient data)")
-      local T_room = M.lagged_room_temp_c(params.history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
+      local history = params.history
+      if not history then
+        assert(type(params.hi_temp_c) == "number" and type(params.lo_temp_c) == "number",
+          "direct_indoors requires either params.history (real hourly data, preferred) or "
+            .. "both params.hi_temp_c and params.lo_temp_c (fabricated fallback -- see "
+            .. "M.synthetic_history_from_hilo)")
+        assert(type(params.day_of_year) == "number" and type(params.hour_utc) == "number"
+          and type(params.lat_deg) == "number" and type(params.lon_deg) == "number",
+          "hi_temp_c/lo_temp_c fallback requires numeric day_of_year, hour_utc, lat_deg, lon_deg "
+            .. "(needed to shape the synthetic diurnal curve and derive solar geometry)")
+        history = M.synthetic_history_from_hilo(params.hi_temp_c, params.lo_temp_c,
+          params.day_of_year, params.hour_utc, params.lat_deg, params.lon_deg, params.cloud_cover_percent)
+        if params.cloud_cover_percent then
+          table.insert(warnings, string.format(
+            "WALLLAG_SYNTHETIC_HISTORY_USED: approximated from hi_temp_c/lo_temp_c, narrowed with "
+              .. "cloud_cover_percent=%.0f; expect variance up to 9C on uniformly cloudy days, less on "
+              .. "clear/light-cloud days; real history still preferred",
+            params.cloud_cover_percent))
+        else
+          table.insert(warnings, "WALLLAG_SYNTHETIC_HISTORY_USED: approximated from hi_temp_c/lo_temp_c "
+            .. "(clear-sky assumed); expect variance up to 15C; pass cloud_cover_percent to narrow, or real history if available")
+        end
+      end
+      local T_room = M.lagged_room_temp_c(history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
       local effective_rh = params.rh
       if params.derive_indoor_rh then
-        local T_outdoor_c = params.history[#params.history].ambient_c -- most recent reading
+        local T_outdoor_c = history[#history].ambient_c -- most recent reading
         effective_rh = M.conserved_rh_percent(params.rh, T_outdoor_c, T_room)
         table.insert(warnings, string.format(
           "RHDERIVE_APPLIED: indoor RH derived from outdoor rh=%.1f%% at T_outdoor=%.1fC conserved to "

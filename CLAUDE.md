@@ -151,7 +151,11 @@ switch on it instead of matching prose:
 - `WALLLAG_*` — indoor-direct-only param used elsewhere
   (`WALLLAG_HISTORY_IGNORED`, `WALLLAG_WORSTCASE_IGNORED`,
   `WALLLAG_CUSTOMALPHA_IGNORED`, `WALLLAG_CUSTOMTAU_IGNORED`,
-  `WALLLAG_CUSTOMINFILTAU_IGNORED`)
+  `WALLLAG_CUSTOMINFILTAU_IGNORED`, `WALLLAG_HILO_IGNORED`) plus
+  `WALLLAG_SYNTHETIC_HISTORY_USED` (always fires when `hi_temp_c`/
+  `lo_temp_c` are used in place of real `history` — see
+  `M.synthetic_history_from_hilo`; not a wrong-state warning like the
+  others in this group, a "you're using the fabricated fallback" one)
 - `FORCEC_*` — `forceEmitC` misuse (`FORCEC_NOOP`,
   `FORCEC_WRONG_LOCATION`)
 - `WINDCHILL_*` — `windchill` outcomes (`WINDCHILL_APPLIED`,
