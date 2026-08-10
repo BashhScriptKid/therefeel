@@ -130,6 +130,35 @@ against real external references**, not by code review alone:
 - Direct-outdoors state landed within ~1°C of Google's real feels-like
   badge for the same real Pekan, Malaysia conditions — used as external
   validation.
+- **2026-08-10: shaded_outdoors checked against AccuWeather's own
+  RealFeel API** (the actual proprietary algorithm this project set out
+  to reverse-engineer an honest equivalent of — see the top of this
+  document), with an important precision caveat below. Fed `therefeel`
+  AccuWeather's own reported real-time observation for Pekan
+  (temp=30.3°C, RH=76%, wind=3.5m/s, night, no solar) rather than an
+  independently-sourced dataset: `feels_like_c=36.57°C` vs.
+  AccuWeather's `RealFeelTemperature=36.5°C` — 0.07°C difference. A
+  first attempt using the *same-moment* Open-Meteo forecast as input
+  (rather than AccuWeather's own observation) showed a much larger ~6°C
+  gap, traced to Open-Meteo's forecast disagreeing with the real
+  observed conditions at that specific 5-minute window (temp off by
+  3.7°C, RH by 16 points) — not a model error, just mismatched inputs
+  (confirms: always feed a reference service's own reported conditions
+  when checking against that same service's output, not a third-party
+  forecast for the same nominal moment).
+  **Precision caveat, checked quantitatively, not assumed:** AccuWeather's
+  public API only reports rounded values (temp to 0.1°C, RH to the
+  nearest 1%). Perturbing `therefeel`'s inputs within those half-rounding
+  bands (±0.05°C temp, ±0.5% RH) moves `feels_like_c` by up to ±0.135°C
+  each; the combined worst-case rounding band spans **0.53°C**
+  (36.31–36.83°C) — roughly 7-8x wider than the observed 0.07°C
+  "difference." So the 0.07°C figure is NOT a meaningful precision
+  result — it's well within the noise floor the reference's own rounded
+  data introduces, and the true underlying agreement could be anywhere
+  in that ~0.5°C band. The honest claim this checkpoint supports is
+  "the model lands within AccuWeather's own data-rounding uncertainty,"
+  not "matches to within 0.07°C" — don't restate the tighter, wrong
+  version of this in future summaries.
 - Base heat index numbers cross-checked against Lu & Romps' own
   published example (100°F/65% RH → 153°F) and against real Japan 2026
   heatwave disaster reporting (kokushobi, 90% of heatstroke deaths
@@ -200,6 +229,80 @@ error.
 were reverse-engineered to roughly match a single real-world comparison
 point (Google's feels-like badge, one location, one time), which is a
 much weaker basis than everything else in the model.
+
+**New external data point (2026-08-10):** AccuWeather's API exposes both
+`RealFeelTemperature` (current actual sun exposure) and
+`RealFeelTemperatureShade` separately — a real, publicly-documented
+sun/shade split (shown on their own frontend too, not just an API
+artifact), directly analogous to this project's `direct_outdoors` vs.
+`shaded_outdoors`. Checked against live Riyadh midday conditions
+(44.5°C, 7% RH, hazy sun, direct_radiation=262 diffuse=189 W/m² from
+Open-Meteo for the same moment): AccuWeather's own sun/shade delta is
+`45.6 - 43.2 = 2.4°C`; `therefeel`'s is `42.11 - 41.26 = 0.85°C` — **the
+current solar correction is roughly 2.8x smaller than AccuWeather's
+reported effect**, at this one data point.
+
+**Important epistemic caveat, easy to get wrong here: AccuWeather's
+RealFeel is NOT ground truth — it's a different, entirely undisclosed
+black-box model, not a physical measurement.** `therefeel`'s core engine
+is derived from real published physiological science (Steadman 1979,
+Lu-Romps 2022); RealFeel's formula is proprietary and could be tuned
+toward something other than physiological accuracy (marketing
+differentiation, liability-driven conservatism, a genuinely different
+methodology). A bigger delta from AccuWeather is NOT evidence it's more
+correct — it's only evidence it's different, in a direction not yet
+explained. Do not read this as "k_direct/k_diffuse are proven too
+small" or retune constants to chase AccuWeather's number specifically.
+The only thing this (and the other external checkpoints in this
+document, including the existing Google-badge one) can support is a
+weaker claim: "not wildly implausible next to a commercially-deployed
+model" — never "confirmed correct." Once the real `f_p`-based derivation
+below is done, THIS number is one more data point to sanity-check
+against, on equal footing with — not superior to — this project's own
+independently-derived result; if they disagree, that's a prompt to
+investigate why, not a signal to prefer AccuWeather's number by default.
+Caveat on top of the caveat: the *base* (shaded) values also disagreed
+somewhat (`therefeel` 41.26°C vs. AccuWeather's RealFeelShade 43.2°C,
+~1.9°C apart) — the delta comparison isn't a fully clean isolation of
+the solar term alone. One data point, one location/season/sun angle.
+
+**Second data point (2026-08-10, Miami, 8:17am local, clear sky, real
+`direct_wm2=173`) exposed something more concrete: a real inversion bug
+in the current weighting, not just an unvalidated constant.**
+AccuWeather's Miami sun/shade delta was 4.1°C (`39.3-35.2`) — nearly
+double Riyadh's 2.4°C despite LOWER sun angle, which prompted checking
+`therefeel`'s own numbers directly rather than just comparing deltas.
+Result: `therefeel`'s `direct_outdoors` (36.77°C) came out **cooler**
+than `shaded_outdoors` (37.28°C) for the same real conditions — direct
+sun exposure computing as cooler than shade, which is backwards.
+Traced to `solar_correction_c` (`therefeel.lua:156-171`): `direct_weight
+= cos_zenith` for unshaded, `direct_weight = (1 - cos_zenith)` for
+shaded ("low angle sneaks under shade" per the comment). Whenever
+`cos_zenith < 0.5` (sun below ~30° elevation — most of every morning and
+evening, not a rare edge case), `(1-cos_zenith) > cos_zenith`, so shaded
+gets weighted for MORE direct-beam radiation than unshaded. Confirmed
+numerically for this exact case: `cos_zenith=0.3072`, giving shaded a
+weight of `0.693` vs. direct's `0.307` — more than double.
+
+This isn't really a separate bug from the constants-not-derived problem
+above — it's the same root cause showing up more concretely. Two
+different physical claims are riding on the same `cos_zenith`/
+`1-cos_zenith` complement: (1) `direct_outdoors`'s own weight
+*decreasing* at low sun angle, which is itself questionable — a standing
+person's actual exposed area to a grazing horizontal beam is generally
+*larger* than to overhead sun (more side-profile exposed), which is
+exactly what a real ASHRAE 55 `f_p` table would capture properly and is
+known NOT to simply track `cos(zenith)`; and (2) `shaded`'s weight
+modeling a separate, legitimate effect (low-angle light sneaking under
+an overhead shade structure) that happens to share the same formula and
+creates the crossover. **Decision: do not patch this with a standalone
+fix (e.g. clamping shaded's weight) — fold it into the real `f_p`-based
+derivation below, since that fix would replace this whole weighting
+scheme for both states at once rather than leaving a stopgap that gets
+thrown away later.** In the meantime, be aware `direct_outdoors` can
+output a cooler value than `shaded_outdoors` for the same conditions
+whenever the sun is below ~30° elevation — a real, demonstrated defect
+in current behavior, not just a documentation caveat.
 
 **Investigated path:** the real, standard fix is **ASHRAE 55 Appendix
 C's projected area factor (`f_p`)** — a solar-position- and
@@ -460,14 +563,96 @@ loose room/wall coupling.
      matching (composite ≠ homogeneous, therefore that must be the fix)
      without checking the specific numbers first — checking them
      weakened rather than confirmed the theory.
-   - **Where this currently stands: genuinely unresolved**, and the
-     next lever (whatever CIBSE's admittance-method calculation actually
-     does beyond simple 1D periodic conduction — e.g. radiative surface
-     exchange terms, or a differently-defined decrement factor) is back
-     behind the same CIBSE Guide A paywall that stalled task #1's `f_p`
-     table. Do not silently ship the FD model into `therefeel.lua` on
-     the assumption this gap has an easy fix — it's been checked more
-     than once and hasn't yielded one yet.
+   - **Resolved further, and more rigorously than the grid search
+     above, using a real open primary source: Stephenson (1957), NRC
+     Canada Division of Building Research Report No. 132, "Periodic
+     Heat Flow in Walls and Roofs"** — freely hosted (MIT), no
+     paywall; this is the actual origin of the matrix method CIBSE's
+     own tables trace back to. Implemented its closed-form wall
+     thermal-impedance formula (`Z_n = (R1+R2)*A_n + B_n +
+     (R1*R2)*C_n`, `A_n = cosh((1+i)φ_n)` etc., `φ_n =
+     sqrt(n·π·L²/(24·α))`) for a homogeneous single layer, using
+     `λ_n = 1/(h2·|Z_n|)` — Stephenson's own (and CIBSE's) actual
+     decrement-factor definition, based on the wall's heat-flux
+     impedance, NOT the simpler surface-temperature-swing ratio used
+     in the FD numeric checks above (a caveat on those: they're an
+     approximation of the real definition, not identical to it).
+   - **Cross-validation: the FD model's numeric periodic result
+     (factor≈0.14, lag=6h) matches this exact analytical solution for
+     the same homogeneous assumptions (factor=0.131, lag=6.94h)
+     closely** — confirms `wall_fd.lua`'s core physics has no bug; the
+     small residual is expected discretization error (8 layers vs. a
+     continuous solution).
+   - **Definitive result (corrected — see below): at L=0.23m, factor
+     and lag CANNOT be matched simultaneously by any single homogeneous
+     layer, for any material.** First pass at this only varied
+     diffusivity while holding conductivity `k` fixed at this project's
+     blend value, and found a ceiling of factor=0.288 — that number is
+     an artifact of the fixed-k constraint, not a true impossibility
+     (caught and corrected by re-deriving the α→∞ asymptote by hand:
+     `Z_n → R1+R2+R_w`, not `R1+R2`, so the ceiling depends on the
+     `R_w=L/k` you hold fixed). Redone as a full 2D search over BOTH
+     `k` and diffusivity independently: the true achievable ceiling is
+     0.695 (approaching the analytical supremum `1/(h2·(R1+R2))=0.714`
+     as k→∞) — factor=0.42 IS reachable, at `k≈28 W/mK` (≈31x this
+     project's blend, more like a conducting metal than any real
+     masonry material). But at that `k`, lag collapses to 3.65h,
+     nowhere near CIBSE's 7.4h target — pushing conductivity up to fix
+     factor wrecks lag. That joint constraint (not a hard ceiling on
+     factor alone) is the real, robust reason a single homogeneous
+     layer can't reproduce both of CIBSE's reference numbers at once.
+   - **This still changes the conclusion from the plaster check above,
+     just via a more careful reason: it's not "dense plaster vs. brick"
+     (correctly ruled out — too similar to matter), and it's not "factor
+     is literally unreachable" (it's reachable, just not jointly with
+     lag) — it's that no single bulk material can satisfy both
+     constraints at once.** The likely real mechanism is different from
+     what was checked: real brickwork has mortar joints between bricks,
+     which measurably raises a wall's *effective* conductivity above
+     either brick or mortar alone (a documented geometric/composite
+     effect in masonry, distinct from "add a plaster layer") — this
+     could plausibly supply the "higher effective k without destroying
+     lag" combination that a uniform bulk material can't, since the
+     mortar-joint effect changes effective conductivity through a
+     different physical mechanism (geometric bridging) than raising the
+     bulk material's own k.
+   - **Tested (not just estimated), and ruled out.** Implemented the
+     real parallel-path/isothermal-planes method for a brick+mortar-
+     joint composite (`wall_fd.lua`'s new `M.materials.mortar` +
+     new `M.parallel_path_effective_properties(mortar_joint_area_fraction)`
+     — area-weighted conductivity across the brick/mortar paths,
+     volume-weighted heat capacity). Real cited mortar conductivity
+     (k≈0.84 W/mK) is nearly identical to brick's (k≈0.8) — confirmed
+     via the Stephenson analytical formula across a realistic
+     joint-fraction range (10-40% of wall face area): **factor stays at
+     ~0.12 throughout, essentially unchanged from the uncorrected
+     blend's 0.131** — nowhere near 0.42. Ruled out, same outcome as
+     the plaster check, for the same underlying reason (the composite
+     material isn't different enough from brick to matter). One small
+     genuine side-finding: this also revealed the original "15%
+     concrete/85% brick" blend wasn't modeling any real masonry detail
+     (no real wall is literally concrete blended with brick) —
+     switching to the more realistic brick+mortar composition nudges
+     lag slightly closer to the CIBSE reference (7.1-7.2h vs. 6.94h
+     before, target 7.4h), even though it doesn't move factor.
+   - **Both concrete composite-material hypotheses (plaster, mortar
+     joints) are now ruled out, tested with real numbers rather than
+     assumed.** What remains unexplained is either a definitional
+     mismatch in what CIBSE's admittance-method calculation includes
+     beyond simple 1D periodic conduction (radiative surface exchange,
+     moisture effects, etc. — behind the same paywall that stalled task
+     #1), or a real physical effect not yet considered. Not a quick fix
+     either way — do not keep re-guessing composite-material variants
+     without a new, specific reason to expect a different result.
+   - **Where this currently stands:** the model's physics
+     (`wall_fd.lua`) is verified correct for what it claims to model
+     (a homogeneous multi-layer slab); the remaining gap is that real
+     masonry isn't homogeneous in a way this project hasn't
+     represented yet (mortar-joint effective-conductivity enhancement,
+     not material layering). Do not silently ship the FD model into
+     `therefeel.lua` on the assumption this gap has an easy fix — it's
+     been checked rigorously (grid search, then an exact closed-form
+     proof) and the fix needs new physics, not a retuned constant.
    - **Unrelated bug found along the way:** `step()`'s auto-substep
      stability check only enforces the bulk Fourier number (`Fo <= 0.5`)
      for interior nodes; it doesn't account for the boundary nodes'
@@ -482,6 +667,33 @@ loose room/wall coupling.
    `compute()` as either a replacement for or an alternative mode
    alongside the existing lumped model — same caution as before, do not
    ship as a silent replacement without validating the discrepancy.
+
+---
+
+## SMALLER OPEN ITEM — ACH50-to-natural-ACH conversion
+
+`custom_infiltration_tau_hours` (indoor-direct) and `glasshouse_ach`
+(glasshouse, sealed variant) are both real, user-overridable infiltration
+parameters now (see git history 2026-08-10) — but both expect the caller
+to already have a *natural* ACH or an equivalent time constant. A civil
+engineer's actual input is far more likely to be a **blower-door test
+result (ACH50 — air changes/hour at 50 Pa pressure difference)**, not a
+natural ACH. There's currently no conversion path in this codebase; the
+caller has to do that math themselves before calling `compute()`.
+
+The standard practitioner formula for this is the **LBL/Sherman
+divide-by-N rule**: `ACH_natural = ACH50 / N`, where N depends on
+building height, local wind shielding, and climate zone (typically
+N≈15-20 for a single-story, moderately-shielded building; ASHRAE/LBL
+publish reference N tables by these factors). This is a real, citable,
+non-paywalled formula (unlike the CIBSE/ASHRAE 55 material tables that
+stalled tasks #1/#2) — should be a fairly self-contained addition: a
+small `ach50_to_natural_ach(ach50, building_height_m, shielding_class,
+...)` -style helper, then let `glasshouse_ach`/
+`custom_infiltration_tau_hours` accept either the already-converted value
+(current behavior, unchanged) or a raw ACH50 + building parameters.
+Confirm the exact N-table source/scope with the user before implementing
+(how much of the real N-table to port vs. a single default N).
 
 ---
 

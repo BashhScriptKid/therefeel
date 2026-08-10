@@ -46,6 +46,11 @@ local M = {}
 M.materials = {
   concrete = { k = 1.4, rho = 2300, c = 880 },   -- W/(m*K), kg/m^3, J/(kg*K)
   brick    = { k = 0.8, rho = 1900, c = 840 },
+  mortar   = { k = 0.84, rho = 2003, c = 880 },  -- cement mortar; k is a commonly-cited
+                                                    -- reference value (real mixes vary >35%),
+                                                    -- rho/c from a cement-mortar density/
+                                                    -- specific-heat proxy (see handoff/HANDOFF.md
+                                                    -- "mortar joints" investigation)
 }
 
 --[[
@@ -64,6 +69,42 @@ function M.blended_diffusivity(concrete_fraction, brick_fraction)
   local c = concrete_fraction * mats.concrete.c + brick_fraction * mats.brick.c
 
   return k / (rho * c), k, rho, c
+end
+
+--[[
+  parallel_path_effective_properties(mortar_joint_area_fraction)
+
+  Isothermal-planes / parallel-path method for a real brick+mortar-joint
+  composite wall -- distinct from blended_diffusivity's volumetric blend,
+  which doesn't correspond to any actual masonry construction detail.
+  Conductivity is AREA-weighted across the two parallel heat-flow paths
+  (brick vs. mortar joint, each spanning the full wall thickness), since
+  heat flowing through a real coursed wall takes whichever path it's in
+  for the wall's full depth. Volumetric heat capacity (rho*c) is instead
+  VOLUME-weighted, since thermal mass is additive regardless of flow-path
+  geometry. mortar_joint_area_fraction is the fraction of the wall's FACE
+  area occupied by mortar joints for typical standard coursing
+  (~0.15-0.20 is a commonly-cited range), not a volumetric fraction.
+
+  See handoff/HANDOFF.md task #2 -- this was checked as a candidate
+  explanation for the model's decrement-factor gap vs. a real CIBSE
+  reference wall. A back-of-envelope check (mortar k~0.84 vs. brick
+  k~0.8, too similar to matter) suggested this alone likely wouldn't
+  close the gap; implemented properly here to confirm/refute with a real
+  periodic-steady-state run rather than leaving it as an estimate.
+]]
+function M.parallel_path_effective_properties(mortar_joint_area_fraction)
+  mortar_joint_area_fraction = mortar_joint_area_fraction or 0.17 -- typical standard coursing
+  local brick_fraction = 1 - mortar_joint_area_fraction
+  local mats = M.materials
+
+  local k_eff = mortar_joint_area_fraction * mats.mortar.k + brick_fraction * mats.brick.k
+  local rho_c_eff = mortar_joint_area_fraction * (mats.mortar.rho * mats.mortar.c)
+    + brick_fraction * (mats.brick.rho * mats.brick.c)
+  local rho_eff = mortar_joint_area_fraction * mats.mortar.rho + brick_fraction * mats.brick.rho
+  local c_eff = rho_c_eff / rho_eff
+
+  return k_eff / rho_c_eff, k_eff, rho_eff, c_eff
 end
 
 -- ============================================================

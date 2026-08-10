@@ -4,3 +4,6 @@ therefeel_monolith
 
 # Generated mid-build by luastatic
 *.luastatic.c
+
+# Secrets — never commit
+.accuweather_env
