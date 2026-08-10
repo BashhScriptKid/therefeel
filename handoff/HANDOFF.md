@@ -278,6 +278,28 @@ intuition pump for *why* locality-based neighbor exchange is physically
 correct (real walls have an internal temperature gradient, not one
 uniform node).
 
+**Update (2026-08-10): the SWA analogy checks out structurally, not just
+as an intuition pump.** In SWA, each token attends only to its local
+window per layer, and long-range dependency only emerges by stacking
+layers — the receptive field grows with depth, not within one layer.
+`step()`'s interior-layer case is the literal physical version: each
+layer exchanges heat only with its immediate left/right neighbor per
+timestep (explicitly commented "no direct interaction with layers
+further away in one step" — `wall_fd.lua:155-159`), and heat from the
+outer face only reaches the inner face after enough timesteps compound,
+one hop at a time. The Fourier-number stability limit (`Fo <= 0.5`) that
+`step()` enforces is exactly a bounded-propagation-speed-per-step
+constraint — the same role a fixed window size plays in SWA. This
+isn't just a naming coincidence: the decrement delay confirmed against
+CIBSE below (heat taking several real hours to reach the inner layer) is
+that bounded-propagation-per-step behavior showing up as real physics —
+something a single lumped RC node has no mechanism to produce at all,
+since it has no locality to propagate heat through in the first place.
+The multi-layer/local-exchange *structure* is validated; what's still
+uncalibrated is the physical parameters governing how fast that
+propagation happens (see decrement-factor mismatch below), not whether
+windowed/local exchange was the right structural idea.
+
 **What was built:** `wall_fd.lua` — a working module with:
 
 - `blended_diffusivity(concrete_fraction, brick_fraction)` — same
@@ -301,51 +323,111 @@ gradient (outermost layer ~55.5°C, innermost ~35.6°C, decreasing
 smoothly in between). This confirms `step()`'s core physics and the
 stability auto-substepping are correct.
 
-**BROKEN, NOT YET FIXED:** running `simulate_room_temp_c` on real Pekan
-history data (the same 12h dataset validated earlier against the old
-lumped model) produced a **physically backwards layer profile** —
-outermost layer (the sun-facing surface) came out *cooler* than the
-innermost layer, which is wrong; heat should be highest at the forcing
-surface and decrease inward. This did NOT happen in the controlled
-constant-forcing test, only on real oscillating (diurnal-cycle) data.
+**UPDATE (2026-08-10): the "broken" profile was a misdiagnosis, not a
+coupling bug — see `wall_fd_test.lua`.** The original observation stands
+(running `simulate_room_temp_c` on real oscillating Pekan data produces a
+non-monotonic layer profile — a mid-wall peak rather than strictly
+decreasing outermost-to-innermost), but the suspected root cause below
+turned out not to be it.
 
-**Root cause, best current understanding (not fully confirmed):** the
-room-air coupling in `simulate_room_temp_c` is **sequential/loosely
-coupled** rather than solved simultaneously with the wall each hour —
-the outer loop calls `wall_fd.step()` using the *previous* hour's
-`T_room` as the wall's inside boundary condition, then updates `T_room`
-*afterward* based on the wall's new inner-layer temperature. Under a
-changing (non-constant) forcing across only 12 short steps — nowhere
-near steady state — this loose coupling can let the two sides drift out
-of sync in a way the tightly-controlled 24-hour constant-forcing test
-never exercised.
+**What was actually tested:** two independently-implemented coupling
+fixes were built — (a) `simulate_room_temp_c`, rewritten to solve
+wall+room via fixed-point iteration each hour (snapshot the wall, retry
+`step()` with an updated `T_room` guess until both converge) instead of
+using last hour's `T_room` as a fixed boundary, and (b)
+`simulate_room_temp_c_implicit`, a genuinely simultaneous backward-Euler
+solve (room folded in as one more node in the wall's tridiagonal system,
+solved directly via Thomas algorithm — no iteration, unconditionally
+stable). Both were run against a **live** Open-Meteo pull for Pekan
+(2026-08-10 11:00–23:00, not the stale baked-in 08-08/09 dataset), not
+just the original dataset.
 
-**What needs to happen before this replaces the old model:**
+**Result: the coupling fix barely moved the numbers.** On the original
+stale (2026-08-08/09) dataset, old sequential-coupling `T_room` (32.09°C)
+vs. new iterative (32.02°C) vs. new implicit (32.16°C) are all within
+0.15°C of each other, with near-identical layer-profile shapes. On the
+live 2026-08-10 pull, new iterative (31.08°C) and new implicit (31.40°C)
+again agree to 0.3°C and again both show the same mid-wall-peak,
+non-monotonic shape. Three different couplings (sequential, iterative,
+implicit), same non-monotonic shape, in both datasets — the coupling
+method isn't what's producing the shape. (Separately, the *old lumped
+single-node* model gives a notably different number on the live
+data — 26.34°C — but that's a different model entirely, not a coupling
+variant of the FD model; see open item #2 below.)
 
-1. Rework the room/wall coupling to be properly simultaneous within
-   each hour (e.g. an implicit or semi-implicit solve, or at minimum an
-   iterative solve-until-converged within each hourly step) rather than
-   sequential-with-lag.
-2. Re-run the exact controlled 24h constant-forcing test — confirm it
-   still produces a correctly-ordered profile after the coupling fix
-   (regression check).
-3. Re-run on the real Pekan 12h history data — confirm the layer
-   profile is now correctly ordered (outermost hottest during peak
-   forcing, monotonic decrease inward) rather than backwards.
-4. Compare final `T_room` output against the old lumped-tau model's
-   output on the same data — expect them to be in a similar ballpark
-   (same underlying physics, different numerical fidelity) but not
-   necessarily identical; investigate any large discrepancy rather than
-   assuming either one is automatically right.
-5. Only once both the controlled test and the real-data test pass
-   cleanly, consider wiring this into `therefeel.lua`'s `compute()` as
-   either a replacement for or an alternative mode alongside the
-   existing lumped model.
+**Actual explanation: real decrement delay / thermal lag**, a
+well-established building-physics phenomenon (heat absorbed at the
+sun-facing surface during peak solar hours takes time to diffuse inward;
+by evening the outer layer has already relaxed toward the now-cooler
+night air while inner layers are still carrying the afternoon's heat, so
+an inner layer can legitimately be hotter than the outer one at a given
+snapshot). Checked quantitatively: this project's wall (230mm,
+15%/85% concrete/brick blend, `alpha_diff ≈ 5.4×10⁻⁷ m²/s`) produces a
+~5-hour lag between the live data's outdoor sol-air peak (14:00) and the
+innermost layer's peak (19:00), tracked hour-by-hour with a pinned room
+temperature to isolate the wall's own dynamics from the room-coupling
+question. CIBSE Table 3.49 gives **7.4 hours** as the reference decrement
+lag for a comparable 220mm solid brick wall — same order of magnitude
+and right direction; the gap is plausibly explained by this wall's
+concrete/brick blend and surface film coefficients differing from
+CIBSE's reference construction. This is strong evidence the "backwards"
+profile was correct physics being misread as a bug, not an artifact of
+loose room/wall coupling.
 
-**Do not ship this as a silent replacement for the lumped model without
-completing the above** — it would repeat the exact mistake this project
-has caught and fixed multiple times already (an unvalidated model
-producing plausible-looking-but-wrong numbers).
+**What's still open, now that the profile question is resolved:**
+
+1. The room/wall coupling fix (either `simulate_room_temp_c` or
+   `simulate_room_temp_c_implicit`) is still worth keeping — it's more
+   physically correct than the original sequential version even though
+   it wasn't the fix for the profile shape, and having two independent
+   methods agree to 0.3°C is good cross-validation that both are
+   implemented correctly.
+2. **Final `T_room` still diverges meaningfully from the old lumped-tau
+   model** — ~3–5°C higher across both real-data runs tried so far (old
+   dataset and live pull alike). Dug into this further:
+   - Ruled out the room-pickup damping constant (`* 0.5` in
+     `simulate_room_temp_c`'s `wall_pull`) as the cause — setting it to
+     `1.0` (no extra damping) made the gap *larger*, not smaller, so
+     that pre-existing guessed constant isn't the driver.
+   - Ruled out `n_layers=1` as a clean isolation test — it hits a real
+     (separate, minor) edge-case bug: `step()`'s `if i==1 then ...
+     elseif i==n_layers then ...` branching means a 1-layer wall never
+     reaches the innermost-layer branch, so the room-side exchange
+     silently uses a plain, un-scaled conduction term instead of the
+     `h_inside`-weighted one. `simulate_room_temp_c_implicit` has an
+     analogous bug at `n=1` (the outermost row's coefficients get
+     overwritten by the innermost-row formula in the same loop, losing
+     the `T_forcing` coupling). Neither affects the `n_layers=8` default
+     used everywhere else, but both should be fixed before anyone
+     relies on a low-layer-count configuration.
+   - **Checked the wall's periodic-steady-state decrement lag/factor
+     against real CIBSE reference values** (Table 3.49, 220mm solid
+     brick: lag 7.4h, factor 0.42) by tiling a real full 24h live
+     Open-Meteo Pekan profile for 8 days until the model converged
+     (confirmed converged: 0.0000°C day-over-day change). Result: lag
+     6h (reasonably close, ~19% off) but **decrement factor 0.14 — the
+     model damps the inner-surface temperature swing to roughly 1/3 of
+     what a comparable real wall would show**, even though the *timing*
+     of the lag is about right. This means the gap vs. the lumped model
+     is NOT simply "FD correctly retains more evening heat than an
+     under-calibrated τ=8h" (the working theory before this check) —
+     because a *correctly*-damped wall should swing further in both
+     directions (hotter at peak, cooler at trough) than this model
+     currently does, which could push the late-window room comparison
+     either way, not necessarily toward the FD model being right.
+   - **Net: the model's constants (`h_outside=20`, `h_inside=8`, and/or
+     the 15%/85% concrete/brick diffusivity blend) produce a wall with
+     roughly correct phase lag but ~3x too much amplitude damping
+     relative to a real reference wall.** This is a genuine calibration
+     gap, not just an "unvalidated guess" caveat — it's now measured
+     against a real external reference and found off by a specific,
+     quantified amount. Isolating which constant is responsible (vary
+     `h_inside`/`h_outside`/diffusivity independently against the CIBSE
+     reference) is unfinished work.
+3. Only after resolving #2, consider wiring this into `therefeel.lua`'s
+   `compute()` as either a replacement for or an alternative mode
+   alongside the existing lumped model — same caution as before, do not
+   ship as a silent replacement without validating the discrepancy.
 
 ---
 

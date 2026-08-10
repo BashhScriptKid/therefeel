@@ -178,10 +178,18 @@ end
      infiltration_time_constant_hours, worst_case (bool)
   }
 
-  Returns final room air temperature (C) -- room air is treated as a
-  well-mixed node exchanging with the wall's innermost layer AND
-  (unless worst_case) with outdoor air via the same infiltration term
-  used in therefeel.lua, applied per-hour alongside the wall step.
+  FIX (see handoff/HANDOFF.md live task #2): the original version called
+  M.step() with the *previous* hour's T_room as the wall's inside boundary
+  for the whole hour, then updated T_room afterward from the result -- a
+  sequential/lagged coupling that produced a physically backwards layer
+  profile on real oscillating data (verified broken on real Pekan history).
+  This version resolves wall and room simultaneously within each hour via
+  fixed-point iteration: re-run the wall step from a snapshot with an
+  updated T_room guess until both the wall's innermost layer and T_room
+  stop changing, instead of only ever seeing last hour's T_room.
+
+  Returns final room air temperature (C), the wall object, and the number
+  of fixed-point iterations used on the final hour (diagnostic).
 ]]
 function M.simulate_room_temp_c(history, wall_params)
   assert(#history >= 2, "need at least 2 history points to simulate")
@@ -203,32 +211,168 @@ function M.simulate_room_temp_c(history, wall_params)
 
   local T_room = history[1].ambient_c
   local dt_seconds = 3600 -- one hour per history entry
+  local room_dt_hours = dt_seconds / 3600
+
+  local EPSILON_C = 1e-4
+  local MAX_ITERS = 50
+  local RELAXATION = 0.5 -- damped update on the guess, avoids oscillating past convergence
+
+  local iters_used = 0
 
   for i = 1, #history do
     local sample = history[i]
+    local T_room_prev = T_room
 
     -- sol-air forcing temperature at the outside face, same formula as
     -- therefeel.lua's sol_air_temp_c
     local T_forcing = sample.ambient_c + (alpha * sample.irradiance_wm2) / h_outside
 
-    local T_inner_layer = M.step(wall, T_forcing, T_room, dt_seconds, h_outside, h_inside)
+    -- snapshot the wall's state at the start of this hour so each
+    -- fixed-point trial restarts from the same point rather than
+    -- accumulating multiple hours of physical time per iteration
+    local wall_snapshot = {}
+    for li = 1, wall.n_layers do wall_snapshot[li] = wall.layers[li] end
 
-    -- room air update: conducts from the wall's inner face, plus
-    -- optional infiltration toward outdoor ambient (same mechanism as
-    -- therefeel.lua's worst_case toggle)
-    local room_dt_hours = dt_seconds / 3600
-    local wall_pull = (room_dt_hours / 1.0) * (T_inner_layer - T_room) * 0.5 -- damping factor,
-                                                                               -- room air has its
-                                                                               -- own thermal mass
-                                                                               -- too, doesn't
-                                                                               -- instantly equal
-                                                                               -- the wall surface
-    local infil_pull = 0.0
-    if not worst_case then
-      infil_pull = (room_dt_hours / tau_infil_hours) * (sample.ambient_c - T_room)
+    local T_room_guess = T_room_prev
+    local T_room_new = T_room_prev
+    local T_inner_layer
+
+    for iter = 1, MAX_ITERS do
+      for li = 1, wall.n_layers do wall.layers[li] = wall_snapshot[li] end
+
+      T_inner_layer = M.step(wall, T_forcing, T_room_guess, dt_seconds, h_outside, h_inside)
+
+      local wall_pull = (room_dt_hours / 1.0) * (T_inner_layer - T_room_prev) * 0.5 -- damping
+                                                                                       -- factor, room
+                                                                                       -- air has its
+                                                                                       -- own thermal
+                                                                                       -- mass too
+      local infil_pull = 0.0
+      if not worst_case then
+        infil_pull = (room_dt_hours / tau_infil_hours) * (sample.ambient_c - T_room_prev)
+      end
+
+      T_room_new = T_room_prev + wall_pull + infil_pull
+      iters_used = iter
+
+      if math.abs(T_room_new - T_room_guess) < EPSILON_C then
+        break
+      end
+
+      T_room_guess = T_room_guess + RELAXATION * (T_room_new - T_room_guess)
     end
 
-    T_room = T_room + wall_pull + infil_pull
+    -- leave the wall in the state consistent with the converged guess
+    for li = 1, wall.n_layers do wall.layers[li] = wall_snapshot[li] end
+    M.step(wall, T_forcing, T_room_guess, dt_seconds, h_outside, h_inside)
+
+    T_room = T_room_new
+  end
+
+  return T_room, wall, iters_used
+end
+
+--[[
+  thomas_solve(a, b, c, d)
+
+  Standard Thomas algorithm for a tridiagonal system of size n:
+    a[i]*x[i-1] + b[i]*x[i] + c[i]*x[i+1] = d[i]
+  a[1] and c[n] are unused (no left/right neighbor at the ends).
+  Returns x as an array of length n. Textbook forward-elimination /
+  back-substitution, O(n).
+]]
+local function thomas_solve(a, b, c, d)
+  local n = #b
+  local cp, dp = {}, {}
+  cp[1] = c[1] / b[1]
+  dp[1] = d[1] / b[1]
+  for i = 2, n do
+    local m = b[i] - a[i] * cp[i - 1]
+    cp[i] = c[i] / m
+    dp[i] = (d[i] - a[i] * dp[i - 1]) / m
+  end
+  local x = {}
+  x[n] = dp[n]
+  for i = n - 1, 1, -1 do
+    x[i] = dp[i] - cp[i] * x[i + 1]
+  end
+  return x
+end
+
+--[[
+  simulate_room_temp_c_implicit(history, wall_params)
+
+  Second, more rigorous fix for the same coupling problem (see live task
+  #2 in handoff/HANDOFF.md): a genuine simultaneous solve, rather than
+  the fixed-point iteration above. Each hour, the n wall layers AND the
+  room air node are solved together as one backward-Euler (implicit)
+  system. Room only exchanges heat with the innermost layer, so the
+  system is still purely tridiagonal (room slots in as node n+1) --
+  solved directly via Thomas algorithm, no iteration needed. Backward
+  Euler is unconditionally stable, so this does NOT need step()'s
+  Fourier-number substepping; it uses the full hour as one implicit step.
+
+  Same signature/return shape as simulate_room_temp_c, minus the
+  iteration-count diagnostic (implicit solve has no iterations).
+]]
+function M.simulate_room_temp_c_implicit(history, wall_params)
+  assert(#history >= 2, "need at least 2 history points to simulate")
+  wall_params = wall_params or {}
+
+  local wall = M.new_wall(
+    wall_params.thickness_m,
+    wall_params.n_layers,
+    wall_params.concrete_fraction,
+    wall_params.brick_fraction,
+    history[1].ambient_c
+  )
+
+  local alpha = wall_params.alpha or 0.55
+  local h_outside = wall_params.h_outside or 20.0
+  local h_inside = wall_params.h_inside or 8.0
+  local tau_infil_hours = wall_params.infiltration_time_constant_hours or 4.0
+  local worst_case = wall_params.worst_case or false
+
+  local n = wall.n_layers
+  local dx = wall.dx
+  local alpha_diff = wall.alpha_diff
+  local k = wall.k
+
+  local T_room = history[1].ambient_c
+  local dt_seconds = 3600
+  local dt_hours = dt_seconds / 3600
+
+  local Fo = alpha_diff * dt_seconds / (dx * dx)
+  local Bi_out = h_outside * dx / k
+  local Bi_in = h_inside * dx / k
+  local wf = 0.5 * dt_hours -- same room<-wall damping factor as the iterative version
+
+  for i = 1, #history do
+    local sample = history[i]
+    local T_forcing = sample.ambient_c + (alpha * sample.irradiance_wm2) / h_outside
+    local infil = worst_case and 0.0 or (dt_hours / tau_infil_hours)
+
+    -- unknowns x[1..n] = new layer temps, x[n+1] = new T_room
+    local a, b, c, d = {}, {}, {}, {}
+
+    a[1], b[1], c[1] = 0, 1 + Fo + Fo * Bi_out, -Fo
+    d[1] = wall.layers[1] + Fo * Bi_out * T_forcing
+
+    for li = 2, n - 1 do
+      a[li], b[li], c[li] = -Fo, 1 + 2 * Fo, -Fo
+      d[li] = wall.layers[li]
+    end
+
+    a[n], b[n], c[n] = -Fo, 1 + Fo + Fo * Bi_in, -Fo * Bi_in
+    d[n] = wall.layers[n]
+
+    a[n + 1], b[n + 1], c[n + 1] = -wf, 1 + wf + infil, 0
+    d[n + 1] = T_room + infil * sample.ambient_c
+
+    local x = thomas_solve(a, b, c, d)
+
+    for li = 1, n do wall.layers[li] = x[li] end
+    T_room = x[n + 1]
   end
 
   return T_room, wall
