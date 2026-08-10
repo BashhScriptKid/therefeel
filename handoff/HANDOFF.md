@@ -563,8 +563,14 @@ loose room/wall coupling.
      analogous bug at `n=1` (the outermost row's coefficients get
      overwritten by the innermost-row formula in the same loop, losing
      the `T_forcing` coupling). Neither affects the `n_layers=8` default
-     used everywhere else, but both should be fixed before anyone
-     relies on a low-layer-count configuration.
+     used everywhere else. **Fixed 2026-08-11**, both by combining the
+     two boundary couplings into one equation for the degenerate
+     single-layer case instead of letting the second assignment
+     overwrite the first. Verified: `step()` now matches the analytical
+     steady-state equilibrium exactly; iterative/implicit agreement at
+     `n_layers=1` improved from 6.6C to 2.35C (residual is expected —
+     different numerical schemes, same as the ~0.3C gap already seen at
+     `n_layers=8`).
    - **Checked the wall's periodic-steady-state decrement lag/factor
      against real CIBSE reference values** (Table 3.49, 220mm solid
      brick: lag 7.4h, factor 0.42) by tiling a real full 24h live

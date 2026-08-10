@@ -181,12 +181,24 @@ function M.step(wall, T_outside_forcing_c, T_inside_c, dt_seconds, h_outside, h_
     for i = 1, wall.n_layers do old[i] = wall.layers[i] end
 
     for i = 1, wall.n_layers do
-      if i == 1 then
+      if wall.n_layers == 1 then
+        -- degenerate single-layer wall: simultaneously outermost AND
+        -- innermost -- both boundaries exchange directly with this one
+        -- layer via their own film coefficients, no interior-neighbor
+        -- conduction term at all (there's no neighbor). Previously fell
+        -- through to the i==1 branch below, which used a plain
+        -- unscaled Fo weight for the room side instead of the proper
+        -- Fo*Bi_in film-coefficient term -- fixed 2026-08-11.
+        local Bi_out = h_outside * dx / wall.k
+        local Bi_in = h_inside * dx / wall.k
+        wall.layers[i] = old[i] + Fo * Bi_out * (T_outside_forcing_c - old[i])
+          + Fo * Bi_in * (T_inside_c - old[i])
+
+      elseif i == 1 then
         -- outermost layer: conducts to layer 2 internally, exchanges
         -- with outside forcing temperature via surface film coefficient
         local Bi_out = h_outside * dx / wall.k -- Biot-number-style surface term
-        local T_neighbor = (wall.n_layers > 1) and old[2] or T_inside_c
-        wall.layers[i] = old[i] + Fo * (T_neighbor - old[i]) + Fo * Bi_out * (T_outside_forcing_c - old[i])
+        wall.layers[i] = old[i] + Fo * (old[2] - old[i]) + Fo * Bi_out * (T_outside_forcing_c - old[i])
 
       elseif i == wall.n_layers then
         -- innermost layer: conducts to layer n-1, exchanges with room air
@@ -396,16 +408,29 @@ function M.simulate_room_temp_c_implicit(history, wall_params)
     -- unknowns x[1..n] = new layer temps, x[n+1] = new T_room
     local a, b, c, d = {}, {}, {}, {}
 
-    a[1], b[1], c[1] = 0, 1 + Fo + Fo * Bi_out, -Fo
-    d[1] = wall.layers[1] + Fo * Bi_out * T_forcing
+    if n == 1 then
+      -- degenerate single-layer wall: row 1 is simultaneously outermost
+      -- AND innermost, so it must carry BOTH boundary couplings at once
+      -- (no interior conduction term -- there's no neighbor). Previously,
+      -- the outermost assignment below was set here first, then
+      -- unconditionally overwritten by the innermost assignment further
+      -- down (since that ran unconditionally at index n, which equals 1
+      -- here), silently discarding the T_forcing/Bi_out coupling
+      -- entirely -- fixed 2026-08-11.
+      a[1], b[1], c[1] = 0, 1 + Fo * Bi_out + Fo * Bi_in, -Fo * Bi_in
+      d[1] = wall.layers[1] + Fo * Bi_out * T_forcing
+    else
+      a[1], b[1], c[1] = 0, 1 + Fo + Fo * Bi_out, -Fo
+      d[1] = wall.layers[1] + Fo * Bi_out * T_forcing
 
-    for li = 2, n - 1 do
-      a[li], b[li], c[li] = -Fo, 1 + 2 * Fo, -Fo
-      d[li] = wall.layers[li]
+      for li = 2, n - 1 do
+        a[li], b[li], c[li] = -Fo, 1 + 2 * Fo, -Fo
+        d[li] = wall.layers[li]
+      end
+
+      a[n], b[n], c[n] = -Fo, 1 + Fo + Fo * Bi_in, -Fo * Bi_in
+      d[n] = wall.layers[n]
     end
-
-    a[n], b[n], c[n] = -Fo, 1 + Fo + Fo * Bi_in, -Fo * Bi_in
-    d[n] = wall.layers[n]
 
     a[n + 1], b[n + 1], c[n + 1] = -wf, 1 + wf + infil, 0
     d[n + 1] = T_room + infil * sample.ambient_c
