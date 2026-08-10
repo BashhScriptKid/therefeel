@@ -257,13 +257,20 @@ M.config.infiltration_time_constant_hours = 4.0  -- how fast T_room chases outdo
   specific value once real-world/calibration-wizard data narrows it down
   for a specific wall thickness/material, rather than relying on the
   guessed default.
+
+  custom_infiltration_tau_hours (optional): override the infiltration
+  time constant. Falls back to M.config.infiltration_time_constant_hours
+  (4.0h default, also an unvalidated guess) if omitted. Pass a value
+  derived from a real blower-door test (ACH50, converted to natural ACH
+  via e.g. the LBL/Sherman divide-by-N rule) once available for a
+  specific building, rather than relying on the guessed default.
 ]]
-function M.lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
+function M.lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours, custom_infiltration_tau_hours)
   assert(#history >= 2, "need at least 2 history points to integrate")
   worst_case = worst_case or false
 
   local tau_wall_hours = custom_tau_hours or M.config.wall_time_constant_hours
-  local tau_infil_hours = M.config.infiltration_time_constant_hours
+  local tau_infil_hours = custom_infiltration_tau_hours or M.config.infiltration_time_constant_hours
   local dt = 1.0 -- assume hourly samples
 
   local T_room = history[1].ambient_c
@@ -284,8 +291,8 @@ function M.lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
   return T_room
 end
 
-function M.direct_indoors_c(rh, history, worst_case, alpha, custom_tau_hours)
-  local T_room = M.lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
+function M.direct_indoors_c(rh, history, worst_case, alpha, custom_tau_hours, custom_infiltration_tau_hours)
+  local T_room = M.lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours, custom_infiltration_tau_hours)
   -- Feed the lagged room temperature into heat index as the effective
   -- ambient temperature a person indoors is actually sitting in.
   -- Wind is not applied here (still air, direct-indoors case by definition).
@@ -341,6 +348,18 @@ local glasshouse = require("glasshouse")
                                                -- guess within a derived 7-27h range) if
                                                -- omitted. Pass a calibrated value once
                                                -- available for a specific room.
+    custom_infiltration_tau_hours = <hours, optional> -- indoor + shaded=false
+                                               -- only: override the infiltration time
+                                               -- constant. Falls back to
+                                               -- M.config.infiltration_time_constant_hours
+                                               -- (4.0h default, also an unvalidated guess)
+                                               -- if omitted. A civil engineer with a real
+                                               -- blower-door test result (ACH50) should
+                                               -- convert it to natural ACH first (e.g. the
+                                               -- LBL/Sherman divide-by-N rule), then to a
+                                               -- time constant, rather than guessing this
+                                               -- directly. No effect if worst_case_sealed_room
+                                               -- is true (infiltration is disabled entirely).
     derive_indoor_rh        = true | false,   -- indoor+shaded=false, or glasshouse, only:
                                                -- when set, `rh` is treated as OUTDOOR
                                                -- relative humidity and indoor RH is
@@ -414,6 +433,8 @@ function M.compute(params)
       "custom_alpha has no effect for location=glasshouse; use glasshouse_shgc instead (SHGC governs glazing gain, not wall absorptivity)")
     warn_if_present("custom_tau_hours", "GH_CUSTOMTAU_IGNORED",
       "custom_tau_hours has no effect for location=glasshouse; glazing has negligible thermal mass")
+    warn_if_present("custom_infiltration_tau_hours", "GH_CUSTOMINFILTAU_IGNORED",
+      "custom_infiltration_tau_hours has no effect for location=glasshouse; use glasshouse_ach instead")
 
     assert(type(params.temp_c) == "number", "glasshouse requires numeric temp_c")
     assert(type(params.rh) == "number", "glasshouse requires numeric rh")
@@ -530,8 +551,9 @@ function M.compute(params)
       worst_case_sealed_room  = "WALLLAG_WORSTCASE_IGNORED",
       custom_alpha            = "WALLLAG_CUSTOMALPHA_IGNORED",
       custom_tau_hours        = "WALLLAG_CUSTOMTAU_IGNORED",
+      custom_infiltration_tau_hours = "WALLLAG_CUSTOMINFILTAU_IGNORED",
     }
-    for _, k in ipairs({"history", "worst_case_sealed_room", "custom_alpha", "custom_tau_hours"}) do
+    for _, k in ipairs({"history", "worst_case_sealed_room", "custom_alpha", "custom_tau_hours", "custom_infiltration_tau_hours"}) do
       warn_if_present(k, wall_lag_codes[k],
         k .. " is indoor-direct-only (location=indoor, shaded=false); ignored outside that state")
     end
@@ -589,7 +611,7 @@ function M.compute(params)
       feels_like_c, region = M.shaded_indoors_c(params.temp_c, params.rh, params.wind_ms)
     else
       assert(params.history, "direct_indoors requires params.history (past irradiance/ambient data)")
-      local T_room = M.lagged_room_temp_c(params.history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours)
+      local T_room = M.lagged_room_temp_c(params.history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
       local effective_rh = params.rh
       if params.derive_indoor_rh then
         local T_outdoor_c = params.history[#params.history].ambient_c -- most recent reading

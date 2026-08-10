@@ -421,9 +421,63 @@ loose room/wall coupling.
      relative to a real reference wall.** This is a genuine calibration
      gap, not just an "unvalidated guess" caveat — it's now measured
      against a real external reference and found off by a specific,
-     quantified amount. Isolating which constant is responsible (vary
-     `h_inside`/`h_outside`/diffusivity independently against the CIBSE
-     reference) is unfinished work.
+     quantified amount.
+   - **Isolated further: this is NOT a simple constant-tuning problem.**
+     A grid search over thickness (0.05–0.28m) × diffusivity (0.3x–5x
+     the blend value), 56 combinations, cannot get close to matching
+     BOTH CIBSE targets (factor 0.42, lag 7.4h) at once — every
+     combination trades lag against factor in the same direction (more
+     diffusive/thinner = shorter lag AND higher factor, and vice versa),
+     and the best achievable fit anywhere in that space is factor=0.13
+     (vs. the 0.42 target) even when lag is tuned close to right
+     (7h vs. 7.4h). h_outside/h_inside sensitivity checked too (20/8,
+     40/8, 20/20, 60/20) — factor stayed in the 0.09-0.17 range
+     throughout, nowhere near 0.42.
+   - **Checked and mostly ruled out: multi-material layering (brick core
+     + plaster finish).** Confirmed the real construction behind CIBSE's
+     220mm reference is specifically "220mm brick + 13mm **dense**
+     plaster" (found via web search, matches CIBSE Guide A Table 3.49's
+     own description). Pulled real, legitimately-open material
+     properties for both from the EnergyPlus `ASHRAE_2005_HOF_Materials`
+     dataset (sourced from ASHRAE Handbook of Fundamentals 2005, Ch. 25,
+     Table 4, redistributed under EnergyPlus's open-source license —
+     cross-validates this project's existing brick entry: ASHRAE's
+     1920kg/m³ fired clay brick is k=0.895, c=790, close to
+     `M.materials.brick`'s k=0.8, c=840 already in `wall_fd.lua`).
+     ASHRAE's dense (cement/sand) plaster R-value entries imply
+     k≈0.77 W/mK; combined with a cement-mortar density/specific-heat
+     proxy (~2000kg/m³, ~880 J/kgK, the closest legitimately-sourced
+     capacitance data found), that works out to
+     `alpha_diff ≈ 4.4×10⁻⁷ m²/s` — barely different from brick's own
+     `≈5.0×10⁻⁷` or this model's current blend (`5.4×10⁻⁷`). A thin
+     13mm skin this close to brick's own properties would NOT
+     meaningfully change the wall's periodic response. **This
+     specifically rules out "dense" plaster as the explanation** (a
+     lightweight gypsum plaster, k≈0.23 W/mK, WOULD be dramatically
+     different — but CIBSE's reference explicitly used dense plaster,
+     not lightweight, so that doesn't apply here). The earlier framing
+     of this as "obviously needs multi-material layering" was pattern-
+     matching (composite ≠ homogeneous, therefore that must be the fix)
+     without checking the specific numbers first — checking them
+     weakened rather than confirmed the theory.
+   - **Where this currently stands: genuinely unresolved**, and the
+     next lever (whatever CIBSE's admittance-method calculation actually
+     does beyond simple 1D periodic conduction — e.g. radiative surface
+     exchange terms, or a differently-defined decrement factor) is back
+     behind the same CIBSE Guide A paywall that stalled task #1's `f_p`
+     table. Do not silently ship the FD model into `therefeel.lua` on
+     the assumption this gap has an easy fix — it's been checked more
+     than once and hasn't yielded one yet.
+   - **Unrelated bug found along the way:** `step()`'s auto-substep
+     stability check only enforces the bulk Fourier number (`Fo <= 0.5`)
+     for interior nodes; it doesn't account for the boundary nodes'
+     extra `Fo*Bi_out`/`Fo*Bi_in` terms. At very high film coefficients
+     (tested `h_outside=h_inside=200`) the explicit scheme blows up
+     silently (`factor=-68411151` observed) rather than erroring or
+     auto-substepping further. Doesn't affect the current
+     `h_outside=20`/`h_inside=8` defaults, but should be fixed (extend
+     the stability check to include the boundary Biot terms) before
+     anyone parameterizes those film coefficients higher.
 3. Only after resolving #2, consider wiring this into `therefeel.lua`'s
    `compute()` as either a replacement for or an alternative mode
    alongside the existing lumped model — same caution as before, do not
