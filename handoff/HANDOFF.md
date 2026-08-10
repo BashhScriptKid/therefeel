@@ -169,6 +169,35 @@ against real external references**, not by code review alone:
 - **The FD wall model (live task #2) was caught failing this same way**
   — see below, physically backwards layer profile on real oscillating
   data despite passing a controlled constant-forcing test.
+- **2026-08-10: `direct_indoors`'s sealed-vs-ventilated ordering checked
+  against real 12h histories from three different climates** (Miami,
+  NYC, Albuquerque — humid tropical, humid continental-ish, arid
+  desert), motivated by the Japan indoor-heatstroke context above.
+  Result initially looked alarming (ventilated computed HOTTER than
+  sealed for Miami) — the same symptom as a real bug this project
+  already caught once (a synthetic cosine curve pinning "current" to
+  the hottest sample). This time it's real, intentional behavior, not a
+  bug: infiltration is a direction-blind pull toward *current* outdoor
+  air (passive leaky-construction model, not active occupant control),
+  so it can push T_room up OR down depending on whether outdoor air
+  currently happens to be hotter or cooler than the room. Confirmed
+  genuine (not an artifact) two ways: (1) real building-science
+  precedent — night-flush cooling exists specifically because
+  ventilating when it's hotter outside than in is counterproductive,
+  and (2) the magnitude scales with each location's actual diurnal
+  swing (Miami's small ~3°C range → ~1°C sealed/ventilated difference;
+  Albuquerque's real ~12°C desert diurnal swing → ~4°C difference) —
+  an artifact wouldn't be expected to scale proportionally with real
+  weather like that across three independently-pulled locations.
+  **Do not "fix" this into a direction-gated (always-cools) heuristic**
+  — see the comment above `M.config.infiltration_time_constant_hours`
+  in `therefeel.lua` for the full reasoning, including why a "smart
+  ventilation" mode was considered and deliberately rejected (no single
+  correct definition of "smart" — night-flush-only, thermostat-
+  deadband, minimum-ACH-for-air-quality, and fixed-schedule occupant
+  behavior are all real and mutually inconsistent; picking one would
+  impose an opinionated behavioral assumption a caller should supply
+  themselves, not have baked into the physics library).
 
 **Whenever possible, get real data (Open-Meteo `hourly` API, actual
 weather station output) rather than synthetic/invented test data** —

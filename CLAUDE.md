@@ -24,7 +24,7 @@ no Lua needed at runtime). Requires `liblua5.4-dev`.
 ```bash
 # the live target — builds ./therefeel_ipc straight from the modular source
 lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
-  solar_position.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+  solar_position.lua solar_gain.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
 
 # regenerates the (stale) legacy monolith from the multi-file modules
 ./build_monolith.sh
@@ -43,8 +43,9 @@ separate sync step.
 ## Source-of-truth vs. stale files — read carefully
 
 - **Source of truth modules:** `therefeel.lua` (state machine + outdoor/indoor
-  models), `heatindex_extended.lua`, `glasshouse.lua`, `solar_position.lua`.
-- **`ipc_entry.lua` is the live CLI entry point**, built together with the four
+  models), `heatindex_extended.lua`, `glasshouse.lua`, `solar_position.lua`,
+  `solar_gain.lua` (ASHRAE 55 SolarCal `f_p`/ERF/ΔMRT, added 2026-08-10).
+- **`ipc_entry.lua` is the live CLI entry point**, built together with the five
   modules above (see Build) into the `therefeel_ipc` binary. It is a normal
   `require()`-based module now, not a concatenation — there is nothing to
   hand-resync.
@@ -65,9 +66,24 @@ separate sync step.
 `M.compute(params)` in `therefeel.lua` dispatches on `location`
 (`"indoor"`/`"outdoor"`/`"glasshouse"`) × `shaded` into five states:
 
-1. **shaded_outdoors** — base heat index only.
-2. **direct_outdoors** — heat index + sun-angle-weighted solar correction
-   (`M.solar_correction_c`, uses `solar_position.lua` cos(zenith)).
+1. **shaded_outdoors** — base heat index + diffuse/reflected-only solar
+   contribution (no direct-beam term — see state 2).
+2. **direct_outdoors** — heat index + real ASHRAE 55 Appendix C SolarCal
+   solar correction (`M.solar_correction_c`, `solar_gain.lua`'s `f_p`
+   projected-area-factor table + ERF/ΔMRT, converted to an effective
+   temperature increment via the real operative-temperature formula
+   `t_o = A·t_a + (1-A)·t_r`). Replaced the old guessed `k_direct`/
+   `k_diffuse` linear-scaling constants (2026-08-10) — see
+   `handoff/HANDOFF.md` task #1 for the derivation and the direct/shaded
+   weighting-inversion bug this also fixed. SHARP angle (sun's horizontal
+   angle relative to body facing direction) is fixed at 0 — worst-case,
+   always facing the sun — not exposed as a parameter, matching this
+   project's other worst-case-leaning defaults. `solar_asw`/
+   `solar_posture` are optional overrides (skin/clothing absorptivity,
+   standing vs. sitting); `shaded_outdoors` omits the direct-beam term
+   entirely (shade blocks it) rather than using a complementary weight —
+   this is what fixes the old inversion, where a shaded person could
+   compute hotter than an unshaded one near sunrise/sunset.
    Both outdoor states: heat index has no wind-chill term and just
    converges toward plain air temperature in cold weather (confirmed
    against a real AccuWeather RealFeel reading — see `handoff/HANDOFF.md`).
@@ -142,6 +158,10 @@ switch on it instead of matching prose:
   `WINDCHILL_NOOP`, `WINDCHILL_WRONG_LOCATION`)
 - `RHDERIVE_*` — `derive_indoor_rh` outcomes (`RHDERIVE_APPLIED`,
   `RHDERIVE_WRONG_STATE`)
+- `SOLARGAIN_*` — `solar_asw`/`solar_posture` wrong-location warnings
+  (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`) — both are
+  outdoor-only (feed the SolarCal solar correction), ignored on
+  indoor/glasshouse calls
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying
@@ -185,11 +205,17 @@ to the hottest sample, making a vented room look hotter than a sealed one).
 
 ## Constants that are guesses, not settled
 
-Flagged in-code; do not treat as derived: `k_direct=0.09`, `k_diffuse=0.03`
-(open task #1), `wall_time_constant_hours=8`, `wall_absorptivity=0.55`,
-`infiltration_time_constant_hours=4`, `indoor_wind_factor=0.15`, and the 80/20
-direct/diffuse split used only as a stand-in when combined shortwave is all that's
-available.
+Flagged in-code; do not treat as derived: `wall_time_constant_hours=8`,
+`wall_absorptivity=0.55`, `infiltration_time_constant_hours=4`,
+`indoor_wind_factor=0.15`, and the 80/20 direct/diffuse split used only as
+a stand-in when combined shortwave is all that's available. (`k_direct`/
+`k_diffuse` were in this list until 2026-08-10 — replaced by the real
+ASHRAE 55 SolarCal `f_p` derivation, see `solar_gain.lua`. Two smaller
+things from that same change are still simplifications, not fully
+derived: the wind-speed→operative-temperature weighting table is only
+confirmed up to 1.0 m/s wind, capped rather than extrapolated above that;
+and SHARP angle is fixed at 0 — worst-case, always facing the sun —
+rather than modeling actual body orientation.)
 
 ## Input validation philosophy (keep consistent)
 
@@ -206,20 +232,32 @@ which physical mechanism applies:
 
 ## Live open tasks (details and step-by-step plans in handoff/HANDOFF.md)
 
-1. **Derive `k_direct`/`k_diffuse` properly.** They were reverse-engineered from a
-   single real-world comparison point. The identified path is ASHRAE 55 Appendix C
-   projected area factor `f_p` (SolarCal), via the open-source `pythermalcomfort`
-   package — either shim to it or port it the way Lu-Romps was ported. A cylinder-
-   body approximation was investigated and **explicitly rejected** (correlates
-   worse than ellipsoid models). Confirm scope with the user first: "just fix
-   k_direct/k_diffuse" vs. "personalize body geometry throughout" (the latter
-   would also replace the hardcoded DuBois reference body in
-   `heatindex_extended.lua`).
-2. **Fix `wall_fd.lua`'s room/wall coupling.** The finite-difference `step()`
-   physics is verified in isolation (24h constant forcing → correct monotonic
-   gradient), but `simulate_room_temp_c` produces a **physically inverted layer
-   profile** on real oscillating Pekan data. Suspected cause: sequential/lagged
-   coupling (wall stepped with the previous hour's `T_room`, room updated after)
-   instead of a simultaneous/iterative solve within each hour. Do **not** wire
-   this in as a replacement for the lumped model until both the controlled test
-   and the real-data test pass.
+1. **`k_direct`/`k_diffuse` derivation: DONE (2026-08-10).** The guessed
+   linear-scaling constants have been replaced by a real, faithfully-ported
+   ASHRAE 55 Appendix C SolarCal `f_p` projected-area-factor derivation
+   (`solar_gain.lua`, ported from the open-source `pythermalcomfort`
+   package and validated against its own regression test suite to 4
+   decimal places). This also fixed a real bug found along the way: at
+   low sun angles, the old formula could make `shaded_outdoors` compute
+   *hotter* than `direct_outdoors`, which is backwards — see
+   `handoff/HANDOFF.md` task #1 for the full derivation, what's still a
+   simplification (worst-case SHARP=0, the wind-weighting table capped
+   at 1.0 m/s), and the personalized-body-geometry scope question (DuBois
+   reference body in `heatindex_extended.lua`) that was deliberately
+   *not* taken on as part of this fix.
+2. **`wall_fd.lua`'s room/wall coupling: fixed, but the investigation it
+   triggered surfaced a deeper, still-open modeling gap.** The coupling
+   itself is fixed (two independent methods, cross-validated). What
+   looked like a "physically backwards layer profile" bug turned out to
+   be real decrement-delay physics, confirmed against both a real CIBSE
+   reference and an exact closed-form analytical solution (Stephenson
+   1957). The actual open question now: the wall's decrement *factor*
+   (amplitude damping) can't be matched to a real reference wall by any
+   single homogeneous material (checked exhaustively, including two
+   composite-material hypotheses — dense plaster and mortar joints, both
+   tested with real material data and ruled out). See
+   `handoff/HANDOFF.md` task #2 for the full chain of reasoning — do
+   **not** re-guess another composite-material variant without a new,
+   specific reason to expect a different result from the plaster/mortar
+   checks. Still not wired into `therefeel.lua` as a replacement for the
+   lumped model.

@@ -141,38 +141,64 @@ end
 -- ============================================================
 
 local solar_position = require("solar_position")
-
--- direct-beam and diffuse weighting constants (tunable)
-M.config.k_direct = 0.09   -- per W/m^2, weight for direct-beam contribution
-M.config.k_diffuse = 0.03  -- per W/m^2, weight for diffuse contribution (gentler)
+local solar_gain = require("solar_gain")
 
 --[[
-  solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shaded)
+  solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded,
+                      solar_asw, solar_posture)
+
+  Real ASHRAE 55 Appendix C SolarCal methodology (solar_gain.lua), not a
+  guessed direct/diffuse weighting -- see handoff/HANDOFF.md task #1 for
+  the derivation. Superseded the old k_direct/k_diffuse constants (2026-08-10).
 
   direct_wm2, diffuse_wm2: from Open-Meteo's direct_radiation / diffuse_radiation
-  cos_zenith: from solar_position.cos_zenith_clamped(...), 0 (horizon/night) to ~1 (overhead)
-  shaded: boolean -- true for shaded exposure, false for direct/unshaded
-]]
-function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shaded)
-  local wind_term = wind_ms + 10.0 -- avoid div-by-zero, damps bump with wind as before
+  altitude_deg: solar altitude, degrees above horizon (0 = horizon, 90 = overhead)
+  shaded: boolean -- true for shaded exposure, false for direct/unshaded.
+    Shaded omits the direct-beam (fp-weighted) term entirely rather than
+    using a complementary weight -- this is the structural fix for the
+    direct/shaded inversion at low sun angles found 2026-08-10 (a shaded
+    person could previously compute HOTTER than an unshaded one near
+    sunrise/sunset; shade blocks the direct beam path, full stop, so it
+    can no longer receive more direct-beam contribution than unshaded).
+  solar_asw, solar_posture: optional, see M.compute's docstring. Default
+    to ASHRAE's own stated defaults (0.7, "standing") if nil.
 
-  local direct_weight
-  if shaded then
-    direct_weight = (1.0 - cos_zenith) -- low angle sneaks under shade, high angle blocked
-  else
-    direct_weight = cos_zenith -- high angle = strongest unshaded exposure
+  SHARP (solar horizontal angle relative to body facing direction) is
+  fixed at 0 (worst-case: always facing the sun) rather than exposed as a
+  parameter -- consistent with this project's other worst-case-leaning
+  defaults (e.g. worst_case_sealed_room). Most callers have no way to
+  know a real person's actual orientation, and it changes constantly in
+  practice; better to overestimate a heatstroke-relevant number than
+  underestimate it.
+
+  Converts the resulting delta_mrt (mean radiant temperature increase due
+  to solar) into an effective air-temperature increment via ASHRAE's real
+  operative-temperature formula, t_o = A*t_a + (1-A)*t_r (t_r = t_a +
+  delta_mrt), so the increment fed into heat_index_c is (1-A)*delta_mrt.
+  A depends on wind speed -- table found: 0.5 below 0.2 m/s, 0.6 for
+  0.2-0.6 m/s, 0.7 for 0.6-1.0 m/s. Only confirmed up to 1.0 m/s; capped
+  at 0.7 above that pending finding the fuller table (flagged, not
+  silently extrapolated).
+]]
+function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
+  local include_direct = not shaded
+  local dmrt = solar_gain.delta_mrt(altitude_deg, 0.0, direct_wm2, diffuse_wm2, include_direct, {
+    asw = solar_asw,
+    posture = solar_posture,
+  })
+
+  local A
+  if wind_ms < 0.2 then A = 0.5
+  elseif wind_ms < 0.6 then A = 0.6
+  else A = 0.7 -- 0.6-1.0 m/s per the found table; capped here for wind_ms >= 1.0 too
   end
 
-  local direct_term = direct_wm2 * direct_weight * M.config.k_direct
-  local diffuse_term = diffuse_wm2 * M.config.k_diffuse -- unaffected by simple overhead shade
-
-  local bump = (direct_term + diffuse_term) / wind_term -- wind damps total, matches old formula's scale
-  return bump
+  return (1.0 - A) * dmrt
 end
 
-function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cos_zenith, shaded)
+function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture)
   local base, region = M.heat_index_c(temp_c, rh)
-  local solar = M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, cos_zenith, shaded)
+  local solar = M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
   return base + solar, region
 end
 
@@ -227,6 +253,32 @@ end
 -- Set to 0 for a sealed worst-case room (hostel/hotel, fixed windows, no airflow
 -- path) where the only heat-loss route is slow conduction back through the wall
 -- itself, i.e. the original lag-only behavior.
+--
+-- IMPORTANT, do not "fix" this: this pull is intentionally DIRECTION-BLIND --
+-- it can raise OR lower T_room depending on whether current outdoor air happens
+-- to be hotter or cooler than the room right now. This is correct for what it
+-- claims to model (passive, uncontrolled leakage -- a leaky building doesn't
+-- know which direction helps you), and produces real, verified behavior: a
+-- "ventilated" room can compute HOTTER than a sealed one when outdoor temp is
+-- currently rising past what the sealed room's slower wall lag has caught up
+-- to (confirmed 2026-08-10 against real Miami/NYC/Albuquerque data -- the
+-- effect scales with each location's actual diurnal swing, not a fixed
+-- glitch, which is what distinguishes it from the earlier synthetic-cosine
+-- "ventilated hotter than sealed" bug this project already caught once). This
+-- matches real building-science advice (night-flush cooling exists BECAUSE
+-- ventilating when it's hotter outside than in is actively counterproductive)
+-- -- it is emergent from the honest mechanism (two competing pulls, each
+-- toward its own real target), not a designed-in feature, and it should stay
+-- that way. Do NOT gate this by direction (e.g. "only apply if ambient_c <
+-- T_room") to make it match a naive always-cools intuition -- that would
+-- silently swap in ONE specific occupant-behavior assumption (smart/active
+-- window management) in place of what this models today (passive leakage),
+-- and there is no single correct definition of "smart" ventilation to pick
+-- (night-flush-only, thermostat-deadband, minimum-ACH-for-air-quality, and
+-- fixed-schedule occupant behavior are all real and mutually inconsistent).
+-- A caller who wants direction-aware ventilation control should build that
+-- policy themselves on top of this function's output (T_room and ambient_c
+-- are both available per hour), not have it imposed here.
 M.config.infiltration_time_constant_hours = 4.0  -- how fast T_room chases outdoor air
                                                    -- (separate, faster constant than
                                                    -- the wall's tau -- air exchange is
@@ -330,6 +382,19 @@ local glasshouse = require("glasshouse")
                                                -- plain air temperature in cold weather.
                                                -- Falls back to heat index (with a
                                                -- warning) outside that range.
+    solar_asw       = <0.57-0.84, optional>   -- outdoor only: short-wave absorptivity
+                                               -- (skin tone + clothing color -- darker
+                                               -- absorbs more solar). Falls back to
+                                               -- ASHRAE's own default (0.7) if omitted.
+                                               -- Feeds the real SolarCal solar
+                                               -- correction (solar_gain.lua) --
+                                               -- see M.solar_correction_c.
+    solar_posture   = "standing" | "sitting", -- outdoor only: affects the f_p
+                                               -- projected-area-factor table used by
+                                               -- the solar correction. Falls back to
+                                               -- "standing" if omitted. "supine" is not
+                                               -- supported (not a relevant posture for
+                                               -- this project's outdoor states).
     history         = { ... }                 -- required only for indoor + shaded=false
                                                -- (direct_indoors); see lagged_room_temp_c
     worst_case_sealed_room = true | false,    -- indoor + shaded=false only: disables
@@ -561,6 +626,13 @@ function M.compute(params)
       "derive_indoor_rh only applies to location=indoor with shaded=false, or location=glasshouse; ignored here")
   end
 
+  if params.location ~= "outdoor" then
+    warn_if_present("solar_asw", "SOLARGAIN_ASW_IGNORED",
+      "solar_asw only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
+    warn_if_present("solar_posture", "SOLARGAIN_POSTURE_IGNORED",
+      "solar_posture only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
+  end
+
   local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
 
   local feels_like_c, region
@@ -574,8 +646,9 @@ function M.compute(params)
     assert(type(params.lat_deg) == "number", "outdoor requires numeric lat_deg")
     assert(type(params.lon_deg) == "number", "outdoor requires numeric lon_deg")
 
-    local cos_zenith = solar_position.cos_zenith_clamped(
+    local zenith_deg = solar_position.zenith_angle_deg(
       params.day_of_year, params.hour_utc, params.lat_deg, params.lon_deg)
+    local altitude_deg = 90.0 - zenith_deg
 
     if params.windchill then
       local applicable = params.temp_c <= M.config.wind_chill_max_temp_c
@@ -583,7 +656,7 @@ function M.compute(params)
       if applicable then
         local base = M.wind_chill_c(params.temp_c, params.wind_ms)
         local solar = M.solar_correction_c(params.direct_wm2, params.diffuse_wm2,
-          params.wind_ms, cos_zenith, params.shaded)
+          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture)
         feels_like_c = base + solar
         region = nil -- wind chill doesn't come from the heat-index solver, no region applies
         table.insert(warnings, string.format(
@@ -597,11 +670,11 @@ function M.compute(params)
         table.insert(warnings, "WINDCHILL_NOOP: outside NWS formula's validity range (" .. reason
           .. "); computed via heat index instead")
         feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-          params.direct_wm2, params.diffuse_wm2, cos_zenith, params.shaded)
+          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture)
       end
     else
       feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-        params.direct_wm2, params.diffuse_wm2, cos_zenith, params.shaded)
+        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture)
     end
 
   else -- indoor
