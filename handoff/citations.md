@@ -305,10 +305,39 @@ Environment*, 265, 111983. doi:10.1016/j.buildenv.2024.111983.
   directly into `h_c = 10.25·U_AVE^0.73` than previously stated. No
   source found resolves which convention Meng & Hibi's specific setup
   actually used. **Downgraded from "well-supported by convention" to
-  "a real, unresolved two-way ambiguity"** — still implemented as
-  `Z_ref=10m` in `therefeel.lua` (no code change made alongside this
-  correction), but the confidence claim in code comments/HANDOFF.md
-  should not overstate this.
+  "a real, unresolved two-way ambiguity."**
+
+  **Further follow-up (2026-08-11, same day) via a second AI research
+  tool (Gemini) — confidence in `Z_ref=10m` should skew lower still, not
+  be replaced with a new number.** Independently corroborated (matched
+  against a separate web search, not just trusted as stated): Meng &
+  Hibi's *original* benchmark (also standardized as AIJ CFD Validation
+  Case A) explicitly uses `Z_ref = H` (building height — 0.16m model /
+  80m full-scale), with `U_ref` measured at building height, not 10m.
+  This is a real, independently-checked fact, not an inference. A first
+  research pass separately claimed Abouelhamd's group "defaults to
+  Z_ref=10m" for domains without a tall building — pressed on this via a
+  direct follow-up, the tool retracted it: no citable statement in the
+  paper supports it, and it was inference dressed as fact. A second
+  attempt tried to back-solve `Z_ref` from the paper's own worked
+  example (`U_ref=1.0 → U_AVE=0.71` "at 0.8m"), arriving at `Z_ref≈2.65m`
+  — explicitly concluding `Z_ref` is "definitely not 10m." **But the
+  same response then self-contradicted**, restating the old 10m-based
+  ratio (`U_AVE=0.4956·U_10m`) as its final practical recommendation
+  despite just having disproven the number it depends on. The `2.65m`
+  estimate itself is also shaky — built on an ambiguous secondhand
+  phrase ("0.71 at 0.8m") from an earlier paywall-bypass tool's summary,
+  not primary text, and the tool offered two different readings of that
+  phrase giving two different `Z_ref` estimates (2.65m vs. 2.86m) that
+  don't agree with each other.
+
+  **Net effect: two independent lines of evidence (the AIJ gradient-height
+  convention, and this back-solved estimate) both suggest `Z_ref` is
+  well below 10m if it isn't ~10m at all — but neither produces a
+  trustworthy replacement value.** Still implemented as `Z_ref=10m` in
+  `therefeel.lua` — not swapping in an unverified new number for an old
+  one — but the confidence should now read as "more likely wrong than
+  right," not merely "unresolved."
 
 **Mairiaux, P., Malchaire, J., and Candas, V. (1987).** "Prediction of
 mean skin temperature in warm environments." *European Journal of

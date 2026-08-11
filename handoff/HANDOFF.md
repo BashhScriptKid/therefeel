@@ -466,7 +466,25 @@ Two real candidate sources, both standing-posture-matched:
    originally flagged. No source found resolves which convention Meng &
    Hibi's specific wind-tunnel setup used; not fixed in code, flagged
    here and in `citations.md` so the confidence claim doesn't overstate
-   itself. Chosen over the ASHRAE table for the much wider validated
+   itself.
+
+   **Second follow-up (2026-08-11, same day, via Gemini): confidence
+   should skew lower still, not toward a replacement number.**
+   Independently corroborated (checked against a separate search):
+   Meng & Hibi's original benchmark (= AIJ CFD Validation Case A) really
+   does use `Z_ref=H` (building height), not 10m — a real fact, not
+   inference. A first pass separately claimed Abouelhamd's group
+   switches to `Z_ref=10m` for domains without a tall building; pressed
+   directly, that claim was retracted as unciteable inference. A second
+   attempt back-solved `Z_ref≈2.65m` from the paper's own worked
+   example, explicitly concluding "not 10m" — then self-contradicted by
+   recommending the old 10m-based ratio anyway in the same response. The
+   `2.65m` figure itself rests on an ambiguous secondhand phrase with
+   two conflicting readings, so it's not a trustworthy replacement
+   either. Two independent signals now point below 10m without
+   resolving to anything solid — treat `Z_ref=10m` as more likely wrong
+   than right, not merely unconfirmed. See `citations.md` for the full
+   exchange. Chosen over the ASHRAE table for the much wider validated
    range and exact single-person (not crowd) match — that reasoning
    still holds regardless of this `Z_ref` question.
 
