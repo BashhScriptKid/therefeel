@@ -182,4 +182,37 @@ function M.delta_mrt(sol_altitude_deg, sharp_deg, direct_wm2, diffuse_wm2, inclu
   return erf / (hr * f_eff)
 end
 
+--[[
+  sky_view_factor(building_height_m, street_width_m)
+
+  Real geometric sky view factor at street level, midblock, in a
+  symmetric urban street canyon -- Oke (1981), the foundational formula
+  in urban climate literature: psi_sky = cos(beta), beta = atan(2H/W).
+  Intended as a real value for delta_mrt's f_svv param (default 1.0,
+  i.e. fully open sky, unobstructed -- correct for open terrain but a
+  real, substantial overestimate in a genuine urban canyon: this
+  formula gives ~0.45 at H/W=1 (compact city-center baseline), ~0.24 at
+  H/W=2 (dense urban, e.g. parts of Hong Kong), ~0.16 at H/W=3 -- not a
+  minor rounding difference).
+
+  This models the diffuse-sky/reflected-solar reduction from
+  surrounding buildings specifically -- a different effect from this
+  project's `shaded` state, which is a binary gate on the direct beam
+  only. A person can be "direct" (unshaded from the sun's own position)
+  and still have most of the sky vault blocked by buildings around
+  them; f_svv is what captures that, shaded/f_bes doesn't.
+
+  building_height_m: height of the buildings forming the canyon walls.
+  street_width_m: distance between the two building faces.
+  Returns 1.0 (fully open sky) if street_width_m is very large relative
+  to height, or if building_height_m is 0 -- both degrade correctly to
+  the no-obstruction case without a special-cased branch, since
+  atan(0) = 0 and cos(0) = 1.
+]]
+function M.sky_view_factor(building_height_m, street_width_m)
+  assert(street_width_m > 0, "street_width_m must be positive")
+  local beta = math.atan(2 * building_height_m / street_width_m)
+  return math.cos(beta)
+end
+
 return M

@@ -233,6 +233,23 @@ in accessible open-source code. Not yet inspected or used in this
 project; identified as the recommended concrete next step in
 `HANDOFF.md` for implementing the `f_p`-based solar correction properly.
 
+**Oke, T. R. (1981).** "Canyon geometry and the nocturnal urban heat
+island: comparison of scale model and field observations." *Journal of
+Climatology*, 1(3), 237–254.
+
+- Source of `solar_gain.sky_view_factor(building_height_m,
+  street_width_m)` (added 2026-08-11): the foundational urban-climate
+  formula for sky view factor at street level, midblock, in a symmetric
+  street canyon (`psi_sky = cos(atan(2H/W))`). Intended to give a real
+  value for `delta_mrt`'s `f_svv` param instead of the unconditional
+  `1.0` (fully open sky) default — confirmed a real, substantial gap
+  (SVF ~0.45 at H/W=1, ~0.24 at H/W=2, ~0.16 at H/W=3 for real dense
+  urban canyon geometries) that the project's `shaded` state doesn't
+  cover, since `shaded` is a binary gate on the direct beam only while
+  `f_svv` affects diffuse/reflected exposure independently. Not yet
+  wired into `therefeel.lua`'s `compute()` params — the helper exists
+  in `solar_gain.lua`, a caller has to invoke it directly for now.
+
 ## Operative-temperature wind weighting (h_c resolved, h_r blocked — see HANDOFF.md)
 
 **ASHRAE Handbook — Fundamentals, Chapter 9 ("Thermal Comfort").**
