@@ -925,6 +925,51 @@ user rather than treating as blocked.
    path with `use_wall_fd=true` understands why the two can diverge this
    much, and which one to trust more for that specific scenario.
 
+**A/B tested (2026-08-11) against this project's own cited reference
+event: Hamamatsu, Japan, 2026-07-23, real all-time-record-tying peak
+(41.6°C, real Open-Meteo archive data, 12h window ending exactly at the
+04:00 UTC peak hour, real outdoor rh=23% at that hour).** This is the
+same event `handoff/citations.md` already uses as the concrete
+replacement for the earlier unreproducible Japan heatstroke citation, so
+the divergence here has real stakes, not just an abstract number.
+Reproducing the already-documented lumped-sealed figure exactly required
+`derive_indoor_rh=true` (not raw outdoor `rh` — confirms that's what the
+original 2026-08-10 check used, even though it wasn't stated explicitly
+at the time): `lagged_room_temp_c` gives `T_room=47.61°C` (matches the
+documented `47.6°C`), and with `derive_indoor_rh=true` that yields
+`feels_like_c=49.22°C` (matches the documented `49.2°C` almost exactly).
+
+Full A/B, same real data, `derive_indoor_rh=true` throughout:
+
+| Model | Mode | T_room | feels_like_c |
+|---|---|---|---|
+| lumped | sealed | 47.61°C | 49.22°C |
+| lumped | ventilated | 47.26°C | 48.85°C |
+| wall_fd | sealed | 32.87°C | 33.64°C |
+| wall_fd | ventilated | 37.72°C | 38.76°C |
+
+**~15.6°C gap between the two models' sealed-room result, on this
+project's own reference real heatwave event** — same root cause as the
+Pekan case above (lumped's unclamped sol-air chase vs. wall_fd's real
+decrement-factor damping), just quantified on the specific event this
+project already treats as its indoor-heat-danger anchor. Also notable:
+`wall_fd` shows ventilated *hotter* than sealed here (38.76°C vs.
+33.64°C) — inverted from lumped's ordering, but not a bug: real,
+previously-documented direction-blind-infiltration behavior (see the
+`infiltration_time_constant_hours` comment block) — at this exact peak
+moment outdoor air (41.6°C) is hotter than wall_fd's own damped room
+temperature, so infiltration pulls the room *up*, not down. Confirms
+this project's existing "ventilation isn't always cooling" finding
+generalizes to the FD model too, not just the lumped one.
+
+**Still undecided, not resolved by this test:** which model's sealed
+figure is the more trustworthy one to actually report for real
+heat-safety use (e.g. "was Hamamatsu's peak genuinely 49°C-dangerous or
+34°C-dangerous indoors, sealed, that day?"). Leaning toward wall_fd given
+its CIBSE-verified physics, but that's a lean, not a decision — this is
+exactly why `use_wall_fd` shipped opt-in rather than replacing the
+default.
+
 ---
 
 ## SMALLER OPEN ITEM — ACH50-to-natural-ACH conversion
