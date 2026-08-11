@@ -483,9 +483,25 @@ Two real candidate sources, both standing-posture-matched:
    two conflicting readings, so it's not a trustworthy replacement
    either. Two independent signals now point below 10m without
    resolving to anything solid — treat `Z_ref=10m` as more likely wrong
-   than right, not merely unconfirmed. See `citations.md` for the full
-   exchange. Chosen over the ASHRAE table for the much wider validated
-   range and exact single-person (not crowd) match — that reasoning
+   than right, not merely unconfirmed.
+
+   **Citation-list check (2026-08-11):** asked Gemini for its source
+   links and spot-checked them directly rather than trusting the list.
+   Meng & Hibi (1998) and Toja-Silva et al. (2015) both verified —
+   real DOIs/records matching the stated title, authors, journal;
+   Toja-Silva's paper independently confirms it validated against the
+   same Meng & Hibi benchmark. **One citation (Okaze et al., cited as
+   the source for `U_H=4.4-4.5 m/s`) does not check out** — real author,
+   wrong journal/volume/title (claimed *Physics of Fluids* 33, 035151;
+   the real 2021 Okaze paper found is in *Building and Environment*
+   202, 108021, different title) — likely hallucinated or conflated.
+   Doesn't change the core finding, which was already independently
+   verified before this citation list existed, but a real, concrete
+   example that an AI research tool's citation list needs the same
+   spot-checking as its prose conclusions, not just trust because links
+   are present. See `citations.md` for the full exchange. Chosen over
+   the ASHRAE table for the much wider validated range and exact
+   single-person (not crowd) match — that reasoning
    still holds regardless of this `Z_ref` question.
 
 **`h_r` (radiative coefficient) — NOT implemented, stopped at a real
