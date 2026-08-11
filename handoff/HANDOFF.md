@@ -986,13 +986,27 @@ temperature, so infiltration pulls the room *up*, not down. Confirms
 this project's existing "ventilation isn't always cooling" finding
 generalizes to the FD model too, not just the lumped one.
 
-**Still undecided, not resolved by this test:** which model's sealed
-figure is the more trustworthy one to actually report for real
-heat-safety use (e.g. "was Hamamatsu's peak genuinely 49°C-dangerous or
-34°C-dangerous indoors, sealed, that day?"). Leaning toward wall_fd given
-its CIBSE-verified physics, but that's a lean, not a decision — this is
-exactly why `use_wall_fd` shipped opt-in rather than replacing the
-default.
+**RESOLVED to a documented lean (2026-08-11), following the decrement-
+factor correction above.** Which model's sealed figure is more
+trustworthy for real heat-safety use (e.g. "was Hamamatsu's peak
+genuinely 49°C-dangerous or 34°C-dangerous indoors, sealed, that day?")
+was left open right after this A/B test — but the same-day decrement-
+factor correction (see "FURTHER CORRECTION" above: wall_fd's physics now
+verified to ~6-7% against the real CIBSE reference construction, not the
+~12-14% believed at the time this A/B test was run) changes the balance.
+**wall_fd now has the better-supported physics for this specific
+scenario:** its decrement-factor damping is checked against a real
+external reference and close; the lumped model's `worst_case_sealed_room`
+behavior rests on an already-flagged guessed constant
+(`wall_time_constant_hours`, 7-27h uncertainty range) with no
+amplitude-damping mechanism at all, which is precisely the structural
+gap root-caused above. This is a documented lean for this codebase to
+carry forward, not a code change — `use_wall_fd` stays opt-in, the
+lumped model stays the default, and this doesn't mean the lumped model
+is "wrong" generally (the two agree closely outside the sealed-room
+case). It means: **when a caller specifically needs
+`worst_case_sealed_room` and the two models disagree, prefer wall_fd's
+number.**
 
 ---
 

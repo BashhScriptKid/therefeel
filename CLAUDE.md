@@ -111,7 +111,13 @@ separate sync step.
    case specifically (10-20°C+ apart across two real-data tests, including
    this project's own cited Hamamatsu reference event) — always check
    `WALLFD_USED`/`WALLFD_WORSTCASE_DIVERGENCE` if this path matters to a
-   caller.
+   caller. **Documented lean (2026-08-11): prefer wall_fd's number when
+   the two disagree here** — its decrement-factor physics is checked
+   against a real CIBSE reference (~6-7% off); the lumped model's
+   worst-case behavior rests on an already-flagged guessed constant
+   (`wall_time_constant_hours`) with no amplitude-damping mechanism at
+   all, which is the root cause of the divergence. A lean, not a forced
+   default — `use_wall_fd` stays opt-in.
 5. **glasshouse** (`glasshouse.lua`) — sealed (ACH infiltration) or vented
    (stack-effect buoyancy) ASHRAE SHGC equilibrium, with a 60°C hazard threshold
    beyond which no feels-like value is returned by default (`params.forceEmitC =
