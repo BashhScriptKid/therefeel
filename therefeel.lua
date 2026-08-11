@@ -194,7 +194,7 @@ local solar_gain = require("solar_gain")
   h_r sourcing (handoff/citations.md has the full derivation; both h_c
   and h_r are now real formulas, resolved 2026-08-11).
 ]]
-function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m)
+function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor)
   local include_direct = not shaded
   local dmrt = solar_gain.delta_mrt(altitude_deg, 0.0, direct_wm2, diffuse_wm2, include_direct, {
     asw = solar_asw,
@@ -223,6 +223,25 @@ function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude
   local U_AVE = solar_gain.wind_uave_ratio(wind_z_ref_m) * wind_ms -- wind_ms treated as U_ref
   local h_c = 10.25 * U_AVE ^ 0.73
 
+  -- Turbulence intensity is a real, documented gap in h_c above (real
+  -- pedestrian-wind literature: ignoring it underestimates h_c by
+  -- ~30-50%, up to 67% in some conditions), but this project has no
+  -- working formula to turn raw turbulence data into a correction --
+  -- the real method found (an "equivalent wind speed" Ueq, needing
+  -- turbulence intensity AND a turbulence length scale) sits behind a
+  -- paywall, and even if found, the length-scale input has no
+  -- realistic data source for a general caller anyway (see
+  -- handoff/HANDOFF.md and citations.md). Rather than guess a
+  -- correction, this is left as a direct fill-in-the-blank: a caller
+  -- who already has the real correction factor (a meteorologist,
+  -- civil/aircraft engineer, or a weather provider with actual
+  -- turbulence data and their own means of computing Ueq) can supply
+  -- it directly via h_c_turbulence_factor. Defaults to 1.0 (no
+  -- correction) -- existing callers see zero behavior change.
+  if h_c_turbulence_factor ~= nil then
+    h_c = h_c * h_c_turbulence_factor
+  end
+
   -- h_r: real ASHRAE Fundamentals Ch.9 Eq.35 formula,
   -- h_r = 4*eps*sigma*(Ar/AD)*Tm^3, replacing the old ASHRAE indoor
   -- stock constant (4.71) -- resolved 2026-08-11 after finding a
@@ -242,9 +261,9 @@ function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude
   return (1.0 - A) * dmrt
 end
 
-function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m)
+function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor)
   local base, region = M.heat_index_c(temp_c, rh)
-  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m)
+  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor)
   return base + solar, region
 end
 
@@ -582,6 +601,26 @@ local wall_fd = require("wall_fd")
                                                -- actual reference height/convention (e.g. a
                                                -- provider documenting a 10m gradient
                                                -- reference, or a pedestrian-level sensor).
+    h_c_turbulence_factor = <multiplier, optional> -- outdoor only: real pedestrian-wind
+                                               -- literature shows ignoring turbulence
+                                               -- intensity underestimates h_c by ~30-50%
+                                               -- (up to 67% in some conditions), but this
+                                               -- project has no formula to compute the
+                                               -- correction itself (needs turbulence
+                                               -- intensity AND a length scale, via a
+                                               -- paywalled "equivalent wind speed" method --
+                                               -- see handoff/HANDOFF.md). Fill-in-the-blank
+                                               -- for a caller who already has the real
+                                               -- correction (a meteorologist, civil/aircraft
+                                               -- engineer, or a weather provider with actual
+                                               -- turbulence data) -- multiplies h_c directly.
+                                               -- Defaults to 1.0 (no correction) if omitted.
+    turbulence_intensity = <0-1, optional>,   -- outdoor only: informational pass-through --
+    turbulence_length_scale_m = <m, optional>, -- this project can't turn these into a
+                                               -- correction itself (see h_c_turbulence_factor
+                                               -- above); given without h_c_turbulence_factor,
+                                               -- warns TURBULENCE_DATA_UNUSED rather than
+                                               -- silently doing nothing.
     history         = { ... }                 -- required only for indoor + shaded=false
                                                -- (direct_indoors); see lagged_room_temp_c.
                                                -- PREFERRED over hi_temp_c/lo_temp_c below --
@@ -948,6 +987,12 @@ function M.compute(params)
       "street_width_m only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
     warn_if_present("wind_z_ref_m", "SOLARGAIN_ZREF_IGNORED",
       "wind_z_ref_m only applies to location=outdoor (feeds the h_c wind-speed conversion); ignored here")
+    warn_if_present("h_c_turbulence_factor", "SOLARGAIN_TURBULENCE_IGNORED",
+      "h_c_turbulence_factor only applies to location=outdoor (multiplies the h_c wind-speed formula); ignored here")
+    warn_if_present("turbulence_intensity", "SOLARGAIN_TURBULENCE_IGNORED",
+      "turbulence_intensity only applies to location=outdoor; ignored here")
+    warn_if_present("turbulence_length_scale_m", "SOLARGAIN_TURBULENCE_IGNORED",
+      "turbulence_length_scale_m only applies to location=outdoor; ignored here")
   end
 
   local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
@@ -977,13 +1022,21 @@ function M.compute(params)
       params.day_of_year, params.hour_utc, params.lat_deg, params.lon_deg)
     local altitude_deg = 90.0 - zenith_deg
 
+    if (params.turbulence_intensity ~= nil or params.turbulence_length_scale_m ~= nil)
+        and params.h_c_turbulence_factor == nil then
+      table.insert(warnings, "TURBULENCE_DATA_UNUSED: turbulence_intensity/turbulence_length_scale_m "
+        .. "were given but this project has no formula to turn them into an h_c correction (the real "
+        .. "method needs both plus a paywalled equation) -- supply h_c_turbulence_factor directly "
+        .. "with your own computed correction if you want this to have an effect")
+    end
+
     if params.windchill then
       local applicable = params.temp_c <= M.config.wind_chill_max_temp_c
         and params.wind_ms >= M.config.wind_chill_min_wind_ms
       if applicable then
         local base = M.wind_chill_c(params.temp_c, params.wind_ms)
         local solar = M.solar_correction_c(params.temp_c, params.direct_wm2, params.diffuse_wm2,
-          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m)
+          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor)
         feels_like_c = base + solar
         region = nil -- wind chill doesn't come from the heat-index solver, no region applies
         table.insert(warnings, string.format(
@@ -997,11 +1050,11 @@ function M.compute(params)
         table.insert(warnings, "WINDCHILL_NOOP: outside NWS formula's validity range (" .. reason
           .. "); computed via heat index instead")
         feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m)
+          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor)
       end
     else
       feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m)
+        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor)
     end
 
   else -- indoor

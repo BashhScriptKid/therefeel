@@ -189,17 +189,29 @@ switch on it instead of matching prose:
 - `RHDERIVE_*` — `derive_indoor_rh` outcomes (`RHDERIVE_APPLIED`,
   `RHDERIVE_WRONG_STATE`)
 - `SOLARGAIN_*` — `solar_asw`/`solar_posture`/`solar_svv`/
-  `building_height_m`/`street_width_m`/`wind_z_ref_m` wrong-location
-  warnings (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`,
-  `SOLARGAIN_SVV_IGNORED`, `SOLARGAIN_ZREF_IGNORED`) — all outdoor-only
-  (feed the SolarCal solar correction / `h_c` wind conversion), ignored
-  on indoor/glasshouse calls; plus `SOLARGAIN_SVV_OVERRIDE` (fires when
+  `building_height_m`/`street_width_m`/`wind_z_ref_m`/
+  `h_c_turbulence_factor`/`turbulence_intensity`/
+  `turbulence_length_scale_m` wrong-location warnings
+  (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`,
+  `SOLARGAIN_SVV_IGNORED`, `SOLARGAIN_ZREF_IGNORED`,
+  `SOLARGAIN_TURBULENCE_IGNORED`) — all outdoor-only (feed the SolarCal
+  solar correction / `h_c` wind conversion), ignored on
+  indoor/glasshouse calls; plus `SOLARGAIN_SVV_OVERRIDE` (fires when
   both `solar_svv` and `building_height_m`/`street_width_m` are given —
   `solar_svv` wins, geometry ignored, not a wrong-state warning like the
   others in this group). `wind_z_ref_m` overrides the `h_c` formula's
   assumed 2.64m reference height (see live task #1 follow-up) — no
   override/conflict warning needed since it's a single scalar, not a
-  two-path derivation like `solar_svv`.
+  two-path derivation like `solar_svv`. `h_c_turbulence_factor`
+  multiplies `h_c` directly — a real, documented gap (turbulence
+  intensity swings `h_c` 30-50%+) this project has no formula to
+  correct itself (needs a turbulence length scale too, via a paywalled
+  "equivalent wind speed" method), so it's a fill-in-the-blank for a
+  caller who has the real correction already, not something this
+  project computes. `turbulence_intensity`/`turbulence_length_scale_m`
+  are informational pass-throughs only — given without
+  `h_c_turbulence_factor`, they warn `TURBULENCE_DATA_UNUSED` rather
+  than silently doing nothing.
 - `WALLFD_*` — `use_wall_fd` and its `wall_fd_*` tuning knobs
   (`WALLFD_WRONG_STATE_IGNORED` — same wrong-state pattern as `WALLLAG_*`)
   plus `WALLFD_USED` (always fires when `use_wall_fd=true` — not a

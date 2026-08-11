@@ -584,9 +584,11 @@ Chased two published skin-temp regressions as `t_cl` proxies:
   dynamic physiological state, not a fixable constant; pinning it at a
   resting-normal value would *understate* heat stress during sustained
   exposure, cutting against this project's worst-case-leaning stance.
-Also identified but unaddressable with this project's data: turbulence
-intensity swings `h_c` by 30–50% in the pedestrian-wind literature, and
-Open-Meteo (this project's only weather source) doesn't report it.
+Also identified: turbulence intensity swings `h_c` by 30–50% in the
+pedestrian-wind literature, and Open-Meteo (this project's only weather
+source) doesn't directly report it — see the "Turbulence intensity"
+entry further below for the fuller investigation and its
+fill-in-the-blank resolution (`h_c_turbulence_factor`).
 
 **RESOLVED and IMPLEMENTED (2026-08-11).** Both prior `t_cl` proxies
 (Mairiaux, Mehnert) failed because they were *dynamic skin-temperature
@@ -618,9 +620,41 @@ not the ASHRAE indoor stock constant. Verified end-to-end through both
 `compute()` and the actual `ipc_entry.lua` CLI path (identical output).
 This closes out both halves of the `A=h_c/(h_c+h_r)` operative-temperature
 weighting with real, cited, working formulas — nothing left flagged as
-an unresolved stock constant in this specific chain. Turbulence
-intensity remains a real, separate, still-unaddressable limitation
-(different mechanism, different gap).
+an unresolved stock constant in this specific chain.
+
+**Turbulence intensity: investigated 2026-08-11, real formula found but
+genuinely not implementable, resolved as a fill-in-the-blank instead of
+either forcing it or leaving it fully unaddressed.** Real pedestrian-wind
+literature confirms ignoring turbulence intensity underestimates `h_c`
+by ~30-50% (up to 67% in some conditions) — a real, documented gap. The
+actual correction method found, an "equivalent wind speed" (`Ueq`)
+concept, needs turbulence intensity AND a turbulence length scale (`L`,
+"wavelength of low-frequency fluctuation") — the formula itself sits
+behind a paywall, and even if found, `L` has no realistic data source
+for a general caller regardless (a genuinely obscure atmospheric
+quantity, unlike turbulence intensity itself which at least has a
+plausible path via gust factor — Open-Meteo has `wind_gusts_10m`, and
+EN 1991-1-4's `qp/qm=1+7·Iv` peak-velocity-pressure formula converts to
+a wind-*speed* gust factor via `G_v=√(1+7·Iv)`, itself only an estimate
+since the formula's assumed gust/mean averaging-period pairing doesn't
+match what Open-Meteo's own docs state for `wind_gusts_10m` — "maximum
+of the preceding hour," not a defined 3-second-gust convention). Given
+`L` is the harder, compounding blocker on top of an already-uncertain
+`Iv` estimate, implementing a real correction was called genuinely
+non-viable, not just paywalled.
+
+**Resolved as a fill-in-the-blank instead**, per user direction: rather
+than force a guessed correction or leave the gap fully unaddressed,
+`params.h_c_turbulence_factor` lets a caller who already has the real
+correction (a meteorologist, civil/aircraft engineer, or a weather
+provider with actual turbulence data) supply it directly, multiplying
+`h_c`. `params.turbulence_intensity`/`turbulence_length_scale_m` are
+accepted as informational pass-throughs — given without
+`h_c_turbulence_factor`, they warn `TURBULENCE_DATA_UNUSED` explicitly
+rather than silently doing nothing, so a caller who supplies raw data
+without the actual multiplier finds out it had no effect. Defaults to
+no correction (factor=1.0) — existing callers unaffected. Verified
+through `compute()` and the actual `ipc_entry.lua` CLI path.
 
 ---
 

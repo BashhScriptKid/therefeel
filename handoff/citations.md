@@ -415,6 +415,21 @@ ISO 7730 and ASHRAE 55.)
   constants introduced. See `HANDOFF.md`'s "RESOLVED and IMPLEMENTED"
   entry for the full chain.
 
+**EN 1991-1-4:2005 (Eurocode 1: Actions on structures — Wind actions).**
+
+- Source of Equation (4.8), `qp/qm = 1+7·Iv(z)` (peak factor 3.5) —
+  investigated 2026-08-11 as a way to estimate turbulence intensity from
+  Open-Meteo's `wind_gusts_10m`/`wind_speed_10m` fields (see
+  `HANDOFF.md`). This is a *pressure* ratio, not a velocity ratio — the
+  wind-*speed* gust factor is `G_v=√(1+7·Iv)` (dynamic pressure scales
+  with velocity squared), a distinction that initially produced an
+  implausible sanity-check failure until corrected. Accessed only via
+  secondary summaries, not the primary Eurocode text directly. Not
+  actually implemented in code — the investigation concluded a real
+  correction wasn't viable regardless (see `h_c_turbulence_factor`'s
+  fill-in-the-blank resolution instead), so this citation documents the
+  reasoning trail, not a shipped formula.
+
 ## ACH50-to-natural-ACH conversion (resolved, scoped-down — see HANDOFF.md)
 
 **Sherman, M., and Walker, I. (2012).** "Philosophy and approaches for
