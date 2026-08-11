@@ -884,6 +884,12 @@ function M.compute(params)
             .. "wall_fd_thickness_m / wall_fd_n_layers / wall_fd_concrete_fraction / "
             .. "wall_fd_brick_fraction to tune the finite-difference model")
         end
+        if params.worst_case_sealed_room then
+          table.insert(warnings, "WALLFD_WORSTCASE_DIVERGENCE: worst_case_sealed_room removes the "
+            .. "lumped model's masking infiltration pull, exposing that it has no amplitude-damping "
+            .. "mechanism (unlike wall_fd's real decrement-factor physics) -- the two models can "
+            .. "diverge by ~20C here on real data; see handoff/HANDOFF.md task #2")
+        end
       else
         T_room = M.lagged_room_temp_c(history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
       end

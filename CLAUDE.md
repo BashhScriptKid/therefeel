@@ -184,9 +184,14 @@ switch on it instead of matching prose:
   plus `WALLFD_USED` (always fires when `use_wall_fd=true` — not a
   misuse warning, a "you're on the less-mature alternate model, with a
   known ~12-14% decrement-factor calibration gap" notice, same treatment
-  as `WALLLAG_SYNTHETIC_HISTORY_USED`) and `WALLFD_CUSTOMTAU_IGNORED`
+  as `WALLLAG_SYNTHETIC_HISTORY_USED`), `WALLFD_CUSTOMTAU_IGNORED`
   (`custom_tau_hours` is a lumped-model-only concept, meaningless once
-  `use_wall_fd=true` swaps in real thickness/material/`n_layers`)
+  `use_wall_fd=true` swaps in real thickness/material/`n_layers`), and
+  `WALLFD_WORSTCASE_DIVERGENCE` (fires when `use_wall_fd` and
+  `worst_case_sealed_room` are both true — root-caused 2026-08-11: the
+  lumped model has no amplitude-damping mechanism and can diverge from
+  wall_fd's real decrement-factor physics by ~20°C once the masking
+  infiltration pull is removed — see `handoff/HANDOFF.md` task #2)
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying

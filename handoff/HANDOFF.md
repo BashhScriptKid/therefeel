@@ -893,17 +893,37 @@ user rather than treating as blocked.
    `shortwave_radiation`) through both the direct `compute()` call and
    the actual `ipc_entry.lua` CLI path — both give identical
    `feels_like_c=38.264704`.
-   **Real, substantial divergence found and left undecided, not
-   silently papered over:** in the normal (non-worst-case) run, wall_fd
-   came out ~1.1°C hotter than the lumped model (37.18°C vs 38.26°C) —
-   modest, same direction as the earlier-documented "~3-5°C higher"
-   finding. But in `worst_case_sealed_room=true`, the two models diverge
-   dramatically: lumped gives 71.7°C, wall_fd gives 51.6°C — a ~20°C
-   gap on the same real data. Not yet root-caused (a legitimate next
-   investigation, not done as part of this wiring task) — flagged
-   in-code (`WALLFD_USED`'s warning text) and here so a caller relying
-   on the worst-case-sealed path with `use_wall_fd=true` knows the two
-   models genuinely disagree, not just by calibration noise.
+   **Real, substantial divergence found — ROOT-CAUSED (2026-08-11).** In
+   the normal (non-worst-case) run, wall_fd came out ~1°C hotter than the
+   lumped model (`T_room`: 30.62°C vs. 31.00°C) — modest, same direction
+   as the earlier-documented "~3-5°C higher" finding, both models agree
+   closely. But in `worst_case_sealed_room=true`, `T_room` diverges much
+   more: lumped jumps to 37.09°C (+6.5°C from its own non-worst-case
+   value), wall_fd only to 32.76°C (+1.8°C) — and because extended heat
+   index is genuinely very steep in this temperature/humidity band
+   (~4°C of `feels_like_c` per 1°C of actual temp at `rh=75%` in this
+   range — real Lu-Romps physics, not a discontinuity at the region V/VI
+   boundary, confirmed by sweeping 0.5°C steps), that ~4.3°C `T_room` gap
+   amplifies into the ~20°C `feels_like_c` gap observed.
+   **Cause: the lumped model's `wall_pull` term has no amplitude-damping
+   mechanism of its own** — it chases the *full, undamped* sol-air
+   temperature (which peaked at ~52°C in this real data) via a single
+   time-constant lag (`tau=8h`), with nothing analogous to a decrement
+   factor limiting how much of that peak can reach the room. In the
+   default (non-worst-case) mode, this gap is masked by the faster,
+   competing infiltration pull (`tau=4h`) constantly dragging `T_room`
+   back toward the cooler actual outdoor air — which is why the two
+   models agree well there. `worst_case_sealed_room=true` removes that
+   masking pull, exposing the lumped model's structural gap fully.
+   `wall_fd`, with real decrement-factor physics from actual wall
+   thermal mass (verified against CIBSE earlier this session), only
+   rises modestly under the same change — it's arguably the *more
+   physically honest* of the two specifically in this scenario, not an
+   unexplained outlier. Not a bug in either model; a real difference in
+   what physics each one captures. Flagged in-code (`WALLFD_USED`'s
+   warning text) and here so a caller relying on the worst-case-sealed
+   path with `use_wall_fd=true` understands why the two can diverge this
+   much, and which one to trust more for that specific scenario.
 
 ---
 
