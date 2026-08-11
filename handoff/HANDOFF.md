@@ -1155,28 +1155,45 @@ changed and how to opt back out.
 
 ## SMALLER OPEN ITEM — ACH50-to-natural-ACH conversion
 
-`custom_infiltration_tau_hours` (indoor-direct) and `glasshouse_ach`
-(glasshouse, sealed variant) are both real, user-overridable infiltration
-parameters now (see git history 2026-08-10) — but both expect the caller
-to already have a *natural* ACH or an equivalent time constant. A civil
-engineer's actual input is far more likely to be a **blower-door test
-result (ACH50 — air changes/hour at 50 Pa pressure difference)**, not a
-natural ACH. There's currently no conversion path in this codebase; the
-caller has to do that math themselves before calling `compute()`.
+**RESOLVED and IMPLEMENTED (2026-08-11), scoped down from the original
+plan.** User initially chose the full climate/height/shielding-dependent
+N-table over a single default (a real AskUserQuestion decision, not
+inferred). That table's actual primary sources — **ASHRAE Standard
+136** (`AI = Ln·W`, a normalized-leakage term from a second standard,
+ASHRAE 119, times a location-specific weather factor `W` from a
+per-North-American-city table) and the **ASHRAE Handbook of
+Fundamentals** — turned out to be genuinely inaccessible: two real LBL/
+Sherman papers fetched directly (`curl`, no paywall) confirmed the
+formula structure but not the table data; the actual ASHRAE 136 preview
+PDF (ANSI webstore) got as far as the page *right before* Table 1 and
+stopped there by the preview's own design; the full standard costs
+real money the user reasonably declined to spend for one conversion
+factor. Same "real standard exists, only reachable through paid
+institutional access" pattern as CIBSE/AIJ earlier — genuinely
+exhausted, not abandoned early.
 
-The standard practitioner formula for this is the **LBL/Sherman
-divide-by-N rule**: `ACH_natural = ACH50 / N`, where N depends on
-building height, local wind shielding, and climate zone (typically
-N≈15-20 for a single-story, moderately-shielded building; ASHRAE/LBL
-publish reference N tables by these factors). This is a real, citable,
-non-paywalled formula (unlike the CIBSE/ASHRAE 55 material tables that
-stalled tasks #1/#2) — should be a fairly self-contained addition: a
-small `ach50_to_natural_ach(ach50, building_height_m, shielding_class,
-...)` -style helper, then let `glasshouse_ach`/
-`custom_infiltration_tau_hours` accept either the already-converted value
-(current behavior, unchanged) or a raw ACH50 + building parameters.
-Confirm the exact N-table source/scope with the user before implementing
-(how much of the real N-table to port vs. a single default N).
+**Fell back to the single-default `N=20`** — still a real, citable
+value (Sherman, M. and Walker, I. (2012), "Philosophy and approaches
+for airtightness requirements in the USA," LBNL-5713E — fetched
+directly, confirms this exact "divide by 20" general-case rule of
+thumb), not a from-scratch guess, just a documented simplification of
+the real `Ln·W` method (flagged clearly in the code comment and here —
+real N varies 9.8–29.4 by height/shielding/climate).
+
+**Implemented:** `M.ach50_to_natural_ach(ach50, n)` (`therefeel.lua`).
+New params `ach50`/`ach50_n`, valid in exactly two states — indoor
+direct (non-shaded) and glasshouse sealed — a genuinely new
+cross-cutting case unlike every other param in this codebase (all
+others are valid in exactly one state), handled with its own dedicated
+wrong-state check rather than reusing the existing single-state warning
+groups. For indoor: converts to `custom_infiltration_tau_hours` via
+`tau=1/ACH_natural`. For glasshouse: used directly as `glasshouse_ach`.
+Explicit already-converted values win if both given (`ACH50_OVERRIDE`);
+`ACH50_USED` always fires when actually applied, stating the `N` used
+and that it's the simplified method. Verified all six real combinations
+(indoor direct alone, indoor conflict, glasshouse sealed, glasshouse
+vented ignored, outdoor ignored, indoor+shaded ignored) through
+`compute()`, plus the actual `ipc_entry.lua` CLI path (matches exactly).
 
 ---
 

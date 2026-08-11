@@ -210,6 +210,16 @@ switch on it instead of matching prose:
   lumped model has no amplitude-damping mechanism and can diverge from
   wall_fd's real decrement-factor physics by ~20°C once the masking
   infiltration pull is removed — see `handoff/HANDOFF.md` task #2)
+- `ACH50_*` — `ach50`/`ach50_n` (blower-door-test-driven infiltration,
+  LBL/Sherman divide-by-N rule, `N` defaults to 20 — see
+  `handoff/HANDOFF.md`'s "SMALLER OPEN ITEM"). `ACH50_IGNORED` — valid
+  in exactly two states (indoor direct, non-shaded; glasshouse sealed),
+  a genuinely cross-cutting case unlike every other wrong-state warning
+  group here (all others are single-state). `ACH50_USED` (always fires
+  when actually applied, states the `N` used) and `ACH50_OVERRIDE`
+  (fires when `ach50` and the already-converted value —
+  `custom_infiltration_tau_hours` or `glasshouse_ach` — are both given;
+  the already-converted value wins)
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying

@@ -426,6 +426,34 @@ function M.synthetic_history_from_hilo(hi_c, lo_c, day_of_year, hour_utc, lat_de
 end
 
 --[[
+  ach50_to_natural_ach(ach50, n)
+
+  Converts a real blower-door test result (ACH50 -- air changes/hour at
+  50 Pa pressure difference) to an estimated natural (unpressurized) air
+  change rate, via the LBL/Sherman "divide by N" rule of thumb:
+  ACH_natural = ACH50 / N.
+
+  n (optional): defaults to 20 -- Sherman's own cited general-case value
+  (Sherman, M. and Walker, I. (2012), "Philosophy and approaches for
+  airtightness requirements in the USA," LBNL-5713E, Proc. International
+  Airtightness Workshop, Brussels). This is a real, citable
+  single-value simplification, not a from-scratch guess -- but it IS a
+  simplification: the real ASHRAE 136 method is AI = Ln*W (normalized
+  leakage from ASHRAE 119, times a location-specific weather factor from
+  a table keyed by North American city), and real N varies 9.8-29.4
+  depending on building height, local wind shielding, and climate zone.
+  Both of those standards are paywalled beyond a first-page preview --
+  see handoff/citations.md for the full access attempt and why this
+  project stopped at the flat default rather than the precise method.
+
+  Returns natural ACH.
+]]
+function M.ach50_to_natural_ach(ach50, n)
+  n = n or 20.0
+  return ach50 / n
+end
+
+--[[
   lagged_room_temp_c(history, worst_case, alpha, custom_tau_hours)
 
   custom_tau_hours (optional): override the wall thermal time constant.
@@ -582,13 +610,31 @@ local wall_fd = require("wall_fd")
                                                -- constant. Falls back to
                                                -- M.config.infiltration_time_constant_hours
                                                -- (4.0h default, also an unvalidated guess)
-                                               -- if omitted. A civil engineer with a real
-                                               -- blower-door test result (ACH50) should
-                                               -- convert it to natural ACH first (e.g. the
-                                               -- LBL/Sherman divide-by-N rule), then to a
-                                               -- time constant, rather than guessing this
-                                               -- directly. No effect if worst_case_sealed_room
-                                               -- is true (infiltration is disabled entirely).
+                                               -- if omitted. No effect if
+                                               -- worst_case_sealed_room is true (infiltration
+                                               -- is disabled entirely). See ach50 below for a
+                                               -- real blower-door-test-driven alternative to
+                                               -- guessing this directly.
+    ach50           = <ACH50, optional>       -- indoor+shaded=false (non-worst-case) or
+                                               -- glasshouse (sealed variant) only:
+                                               -- ALTERNATIVE to custom_infiltration_tau_hours/
+                                               -- glasshouse_ach -- a real blower-door test
+                                               -- result (air changes/hour at 50 Pa), converted
+                                               -- via M.ach50_to_natural_ach (LBL/Sherman
+                                               -- divide-by-N rule, N defaults to 20 -- see
+                                               -- that function's doc comment for why this is a
+                                               -- flagged simplification of the real ASHRAE
+                                               -- 136 method, not the precise method itself).
+                                               -- For indoor: natural ACH is inverted to a time
+                                               -- constant (tau_hours = 1/ACH_natural). For
+                                               -- glasshouse: used directly as ACH. Ignored if
+                                               -- custom_infiltration_tau_hours/glasshouse_ach
+                                               -- is also given (explicit already-converted
+                                               -- value wins, warns ACH50_OVERRIDE). Always
+                                               -- emits ACH50_USED when actually applied.
+    ach50_n         = <N, optional>           -- ach50 only: override the divide-by-N factor.
+                                               -- Falls back to 20 (Sherman's general-case
+                                               -- default) if omitted.
     use_wall_fd             = true | false,   -- indoor + shaded=false only: use
                                                -- wall_fd.lua's multi-layer finite-difference
                                                -- wall model instead of the lumped single-node
@@ -659,6 +705,8 @@ local wall_fd = require("wall_fd")
     glasshouse_U_value         = <glazing U-value, W/m^2/K>,
     glasshouse_shading_factor  = <1.0 = no shading, down to ~0.3 = heavy shading>,
     glasshouse_ach             = <sealed variant only: air changes/hour, default 1.0>,
+                                               -- see ach50 above for a real blower-door-test
+                                               -- alternative to setting this directly.
     forceEmitC                 = true | false,  -- glasshouse only: bypass the >=60C
                                                -- hazard-threshold guard and attempt
                                                -- feels_like_c anyway. May fail outright
@@ -725,6 +773,8 @@ function M.compute(params)
     local state = vented and "glasshouse_vented" or "glasshouse_sealed"
 
     if vented then
+      warn_if_present("ach50", "ACH50_IGNORED",
+        "ach50 has no effect for location=glasshouse with glasshouse_vented=true; vented ACH is computed from stack-effect physics, not infiltration")
       assert(type(params.glasshouse_floor_area_m2) == "number", "glasshouse_vented requires numeric glasshouse_floor_area_m2")
       assert(type(params.glasshouse_vent_height_m) == "number", "glasshouse_vented requires numeric glasshouse_vent_height_m")
       T_room = glasshouse.glasshouse_vented_equilibrium_temp_c(
@@ -734,12 +784,22 @@ function M.compute(params)
         params.glasshouse_shgc, params.glasshouse_U_value, params.glasshouse_shading_factor,
         params.glasshouse_floor_area_m2, params.glasshouse_vent_height_m)
     else
+      local ach = params.glasshouse_ach
+      if ach ~= nil and params.ach50 ~= nil then
+        table.insert(warnings, "ACH50_OVERRIDE: ach50 and glasshouse_ach both given; using glasshouse_ach directly, ach50 ignored")
+      elseif ach == nil and params.ach50 ~= nil then
+        ach = M.ach50_to_natural_ach(params.ach50, params.ach50_n)
+        table.insert(warnings, string.format(
+          "ACH50_USED: glasshouse_ach derived from ach50=%.2f (N=%.1f, LBL/Sherman divide-by-N rule, "
+            .. "not the precise ASHRAE 136 method) -> %.3f ACH",
+          params.ach50, params.ach50_n or 20.0, ach))
+      end
       T_room = glasshouse.glasshouse_equilibrium_temp_c(
         params.direct_wm2 and (params.direct_wm2 + (params.diffuse_wm2 or 0)) or params.irradiance_wm2,
         params.temp_c,
         params.glasshouse_area_m2, params.glasshouse_volume_m3,
         params.glasshouse_shgc, params.glasshouse_U_value, params.glasshouse_shading_factor,
-        params.glasshouse_ach)
+        ach)
     end
 
     local effective_rh = params.rh
@@ -848,6 +908,18 @@ function M.compute(params)
     end
     warn_if_present("derive_indoor_rh", "RHDERIVE_WRONG_STATE",
       "derive_indoor_rh only applies to location=indoor with shaded=false, or location=glasshouse; ignored here")
+  end
+
+  -- ach50/ach50_n are valid in TWO states (indoor-direct or glasshouse
+  -- sealed), unlike every other param above which is valid in exactly
+  -- one -- can't reuse the wall_lag_codes group above without wrongly
+  -- warning it in the glasshouse-sealed case where it's actually valid.
+  local applies_to_glasshouse_sealed = (params.location == "glasshouse" and not params.glasshouse_vented)
+  if not applies_to_indoor_direct and not applies_to_glasshouse_sealed then
+    warn_if_present("ach50", "ACH50_IGNORED",
+      "ach50 only applies to location=indoor with shaded=false, or location=glasshouse with glasshouse_vented=false; ignored here")
+    warn_if_present("ach50_n", "ACH50_IGNORED",
+      "ach50_n only applies to location=indoor with shaded=false, or location=glasshouse with glasshouse_vented=false; ignored here")
   end
 
   if params.location ~= "outdoor" then
@@ -960,6 +1032,19 @@ function M.compute(params)
         use_wall_fd = (params.worst_case_sealed_room == true)
       end
 
+      local infil_tau = params.custom_infiltration_tau_hours
+      if infil_tau ~= nil and params.ach50 ~= nil then
+        table.insert(warnings, "ACH50_OVERRIDE: ach50 and custom_infiltration_tau_hours both given; "
+          .. "using custom_infiltration_tau_hours directly, ach50 ignored")
+      elseif infil_tau == nil and params.ach50 ~= nil then
+        local ach_natural = M.ach50_to_natural_ach(params.ach50, params.ach50_n)
+        infil_tau = 1.0 / ach_natural
+        table.insert(warnings, string.format(
+          "ACH50_USED: infiltration time constant derived from ach50=%.2f (N=%.1f, LBL/Sherman "
+            .. "divide-by-N rule, not the precise ASHRAE 136 method) -> %.3f ACH -> tau=%.2fh",
+          params.ach50, params.ach50_n or 20.0, ach_natural, infil_tau))
+      end
+
       local T_room
       if use_wall_fd then
         T_room = wall_fd.simulate_room_temp_c(history, {
@@ -971,7 +1056,7 @@ function M.compute(params)
           alpha = params.custom_alpha,
           h_outside = params.wall_fd_h_outside,
           h_inside = params.wall_fd_h_inside,
-          infiltration_time_constant_hours = params.custom_infiltration_tau_hours,
+          infiltration_time_constant_hours = infil_tau,
           worst_case = params.worst_case_sealed_room,
         })
         if params.use_wall_fd == nil then
@@ -997,7 +1082,7 @@ function M.compute(params)
             .. "diverge by 10-20C+ here depending on conditions")
         end
       else
-        T_room = M.lagged_room_temp_c(history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
+        T_room = M.lagged_room_temp_c(history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, infil_tau)
       end
       local effective_rh = params.rh
       if params.derive_indoor_rh then

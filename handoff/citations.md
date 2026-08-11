@@ -252,7 +252,7 @@ Climatology*, 1(3), 237–254.
   (derived through this function) — see `CLAUDE.md`'s CLI contract
   section for the `SOLARGAIN_SVV_*` warning codes.
 
-## Operative-temperature wind weighting (h_c resolved, h_r blocked — see HANDOFF.md)
+## Operative-temperature wind weighting (h_c and h_r both resolved — see HANDOFF.md)
 
 **ASHRAE Handbook — Fundamentals, Chapter 9 ("Thermal Comfort").**
 Primary source, accessed via `handbook.ashrae.org` (not paywalled at the
@@ -408,6 +408,40 @@ ISO 7730 and ASHRAE 55.)
   "standing, relaxed" / "walking shorts, short-sleeve shirt"), no new
   constants introduced. See `HANDOFF.md`'s "RESOLVED and IMPLEMENTED"
   entry for the full chain.
+
+## ACH50-to-natural-ACH conversion (resolved, scoped-down — see HANDOFF.md)
+
+**Sherman, M., and Walker, I. (2012).** "Philosophy and approaches for
+airtightness requirements in the USA." LBNL-5713E, *Proceedings of the
+International Airtightness Workshop*, Brussels, Belgium.
+
+- Source of `M.ach50_to_natural_ach`'s default `N=20` (2026-08-11) —
+  fetched directly via `curl` (freely hosted, `eta-publications.lbl.gov`,
+  no paywall). States the classic "divide by 20" general-case rule of
+  thumb (`ACH_natural = ACH50/20`) as the historical starting point for
+  blower-door-based infiltration estimation, before the more
+  sophisticated LBL and ASHRAE models were developed. Real N varies
+  9.8–29.4 by building height, local wind shielding, and climate zone —
+  this flat default is a documented simplification, not the precise
+  method.
+
+**ANSI/ASHRAE Standard 136-1993 (RA 2006).** "A Method of Determining
+Air Change Rates in Detached Dwellings." Cognizant TC 4.03, Ventilation
+Requirements and Infiltration.
+
+- The real, precise method this project's `N=20` default simplifies:
+  `AI = Ln·W`, where `Ln` is normalized leakage (from ANSI/ASHRAE 119,
+  itself derived from ACH50, building height, and floor area) and `W`
+  is a location-specific weather factor from Table 1 (per North
+  American city). Accessed only as far as ANSI's own 2-page preview
+  (`webstore.ansi.org`) — confirms the formula structure and
+  definitions, but the preview stops at the exact page boundary before
+  Table 1's actual weather-factor data. Full standard is commercially
+  sold (~USD 32 at time of checking), declined as disproportionate for
+  a single conversion factor. **ANSI/ASHRAE Standard 119** (normalized
+  leakage `Ln`, referenced by 136 above) has the same access status —
+  not independently checked further given 136 itself was already the
+  blocker.
 
 ## Numerical methods (wall finite-difference model, open task)
 
