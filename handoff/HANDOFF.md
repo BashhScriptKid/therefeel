@@ -1243,6 +1243,87 @@ vented ignored, outdoor ignored, indoor+shaded ignored) through
 
 ---
 
+## PLANNED FOR v3 — variable audit against Windy.com (2026-08-12)
+
+User went through Windy.com's full variable list checking for anything
+this project might be missing. Recorded here rather than acted on
+immediately, split by what's actually worth building vs. what's already
+covered or genuinely out of scope.
+
+**Real, worth implementing:**
+
+1. **Snow ground albedo via `floor_reflectance`.** `solar_gain.delta_mrt`
+   already accepts a `floor_reflectance` param (default 0.2, generic
+   urban/outdoor ground — see the Oke/sky-view-factor era of this
+   session) but it's never threaded through `therefeel.lua`'s
+   `compute()`. Fresh snow has albedo ~0.8–0.9 — a large, real
+   difference in ground-reflected solar radiation that this project
+   currently can't represent at all. **Precipitation type** (a real,
+   directly-reported field from most weather providers, including
+   Windy — no need to infer it from freezing altitude) is the natural
+   trigger a caller would use to decide when to override it. Cheap,
+   well-scoped: add `params.solar_floor_reflectance`, same
+   direct-override shape as `solar_svv`/`wind_z_ref_m`/
+   `h_c_turbulence_factor`, default 0.2 unchanged for existing callers.
+2. **WBGT (Wet Bulb Globe Temperature) as a second output value.** Not
+   a physics improvement to `feels_like_c` (the underlying Lu-Romps
+   vapor-pressure physics is already more direct/accurate than what
+   WBGT uses internally) but a real, separate, standardized metric that
+   OSHA/military/sports heat-safety guidelines specifically require by
+   name — some of this project's civil-engineer-facing audience may
+   need *that* number for compliance regardless of `feels_like_c`'s
+   quality. Scope not yet researched (real WBGT formula, indoor vs.
+   outdoor variants, whether it needs new inputs this project doesn't
+   already have).
+
+**Real, but a genuinely bigger undertaking — not scoped for a quick
+session:**
+
+3. **Rain's evaporative-cooling effect on skin.** Not a missing
+   parameter, a missing *mechanism* — wet skin from rain cools via
+   evaporation independent of sweat, and nothing in the current model
+   represents this. Would need real thermal-physiology literature
+   (likely a multi-step research thread, same shape as the `h_r`/
+   turbulence-intensity investigations this session), not a quick
+   addition. Precipitation type (see item 1) would also be the trigger
+   signal for this if it's ever built.
+
+**Checked and confirmed already-handled or genuinely out of scope —
+recorded so this doesn't get re-litigated from scratch later:**
+
+- **Haze, overcast, sandstorm/duststorm (irradiance effects), fog** —
+  already implicitly captured. This project deliberately consumes real
+  measured/forecast `direct_wm2`/`diffuse_wm2` (and `rh`) rather than
+  deriving irradiance from clear-sky astronomical formulas — a hazy,
+  overcast, dusty, or foggy report already comes with correctly
+  attenuated real irradiance and humidity values. Nothing to add.
+- **Dust mass, PM2.5** — same irradiance-attenuation logic as haze
+  (already covered); their other role (air quality / respiratory
+  health) is a genuinely different concern from thermal comfort, out
+  of scope for a feels-like index, same reasoning as UV index below.
+- **UV index** — different physiological concern entirely (erythemal/
+  skin-damage risk, not thermal heat load); correlates with but isn't
+  a heat-transfer input. Out of scope.
+- **Freezing altitude** — an upper-atmosphere vertical-profile
+  variable (aviation/ski/avalanche use); this project only consumes
+  surface conditions at the actual location, no vertical extrapolation
+  happens anywhere. Out of scope, except as a weaker alternative to
+  precipitation type (item 1) if a provider doesn't report precip type
+  directly.
+- **Swell** — marine/oceanographic (wave height/period), unrelated to
+  any input this model uses. Out of scope.
+- **"Wind accumulation" (peak gust over an unspecified period, per
+  Windy)** — same category as Open-Meteo's `wind_gusts_10m`, already
+  covered by `h_c_turbulence_factor`'s fill-in-the-blank design (see
+  the turbulence-intensity entry above). Not a new gap. Actually a
+  *weaker* candidate for that purpose than Open-Meteo's own field,
+  since Windy doesn't document its averaging period at all, and that
+  exact ambiguity (gust/mean averaging-period pairing) was the specific
+  blocker that stalled the earlier turbulence-intensity-from-gust-factor
+  investigation.
+
+---
+
 ## Style / continuity notes
 
 The user (Bashh) prefers rigor over speed — repeatedly pushed back when
