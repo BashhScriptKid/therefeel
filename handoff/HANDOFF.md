@@ -774,16 +774,48 @@ loose room/wall coupling.
      `therefeel.lua` on the assumption this gap has an easy fix — it's
      been checked rigorously (grid search, then an exact closed-form
      proof) and the fix needs new physics, not a retuned constant.
-   - **Unrelated bug found along the way:** `step()`'s auto-substep
-     stability check only enforces the bulk Fourier number (`Fo <= 0.5`)
-     for interior nodes; it doesn't account for the boundary nodes'
-     extra `Fo*Bi_out`/`Fo*Bi_in` terms. At very high film coefficients
-     (tested `h_outside=h_inside=200`) the explicit scheme blows up
-     silently (`factor=-68411151` observed) rather than erroring or
-     auto-substepping further. Doesn't affect the current
-     `h_outside=20`/`h_inside=8` defaults, but should be fixed (extend
-     the stability check to include the boundary Biot terms) before
-     anyone parameterizes those film coefficients higher.
+   - **Follow-up (2026-08-11): cavity-wall hypothesis also checked and
+     ruled out, plus one new corroborating check.** CIBSE's 220mm
+     reference is confirmed (via web search) to be a genuine single-leaf
+     *solid* construction (~225mm, pre-1920s UK build style), not a
+     cavity wall (two brick leaves + air gap) — so there's no missing
+     air-gap/convective element a homogeneous slab structurally can't
+     represent; that door is closed too. Separately, cross-checked the
+     wall's steady-state U-value: CIBSE states `U=2.09 W/m²K` for this
+     wall; this project's own parameters (`h_outside=20`, `h_inside=8`,
+     brick `k=0.8`, `L=0.22m`) imply `U=1/(1/20+0.22/0.8+1/8)≈2.22
+     W/m²K` — only ~6% off. This confirms the conductivity/steady-state
+     side of the model is already essentially correct, which sharpens
+     (doesn't newly discover) the existing conclusion: the ~3x gap is
+     specifically in the dynamic/capacitance response, not a `k` or
+     surface-resistance error. **This angle is now genuinely exhausted,
+     not just paused** — material composition (plaster, mortar, blend),
+     surface film coefficients, and structural type (cavity vs. solid)
+     have all been checked with real numbers and ruled out, on top of
+     the earlier closed-form proof that no homogeneous material can
+     jointly hit both CIBSE targets. What's left (CIBSE's admittance
+     method possibly including something categorically outside simple
+     1D conduction) sits behind the same kind of paywall that already
+     stalled this thread once, with no new way in found this time —
+     unlike the wind-weighting investigation, which did find one. Don't
+     keep spending effort re-checking material/structure hypotheses here
+     without a genuinely new angle; the CIBSE-methodology question is
+     the only real thread left, and it needs primary-source access this
+     session doesn't currently have.
+   - **Unrelated bug found along the way, FIXED 2026-08-11:** `step()`'s
+     auto-substep stability check only enforced the bulk Fourier number
+     (`Fo <= 0.5`) for interior nodes; it didn't account for the boundary
+     nodes' extra `Fo*Bi_out`/`Fo*Bi_in` terms. At very high film
+     coefficients (tested `h_outside=h_inside=200`) the explicit scheme
+     blew up silently (`factor=-68411151` observed) rather than erroring
+     or auto-substepping further. Fixed by tightening the stability bound
+     to `Fo <= min(0.5, 1/(1+Bi_out), 1/(1+Bi_in))` (or
+     `1/(Bi_out+Bi_in)` for the degenerate single-layer case, which has
+     both boundary terms and no interior-conduction term at all).
+     Verified: the `h=200/200` case now converges sanely (25.56°C after
+     24h, vs. the prior blow-up); the default `h_outside=20`/`h_inside=8`
+     case is unaffected (`Fo` was already well under the tighter bound at
+     those film coefficients) — same smooth monotonic profile as before.
 3. Only after resolving #2, consider wiring this into `therefeel.lua`'s
    `compute()` as either a replacement for or an alternative mode
    alongside the existing lumped model — same caution as before, do not

@@ -165,12 +165,29 @@ function M.step(wall, T_outside_forcing_c, T_inside_c, dt_seconds, h_outside, h_
 
   local dx = wall.dx
   local alpha_diff = wall.alpha_diff
+  local Bi_out = h_outside * dx / wall.k
+  local Bi_in = h_inside * dx / wall.k
 
-  -- Stability: Fourier number Fo = alpha_diff * dt / dx^2 must be <= 0.5
-  -- for an explicit interior-node scheme. Auto-select a safe internal
-  -- sub-timestep and substep count so the caller can pass a full hour
-  -- (3600s) without needing to know about numerical stability at all.
-  local max_stable_dt = 0.5 * dx * dx / alpha_diff
+  -- Stability: Fo=alpha_diff*dt/dx^2 <= 0.5 is only the *interior*-node
+  -- limit. Boundary nodes have an extra Fo*Bi term in their update (see
+  -- below), which tightens the true bound to Fo <= 1/(1+Bi_out) and
+  -- Fo <= 1/(1+Bi_in) respectively (Fo <= 1/(Bi_out+Bi_in) for the
+  -- degenerate single-layer case, which has both terms and no interior
+  -- conduction term at all). Ignoring this let the explicit scheme blow
+  -- up silently at high film coefficients (h_outside=h_inside=200
+  -- observed diverging to factor=-68411151) instead of auto-substepping
+  -- further -- fixed 2026-08-11.
+  local max_stable_fo = 0.5
+  if wall.n_layers == 1 then
+    max_stable_fo = math.min(max_stable_fo, 1.0 / (Bi_out + Bi_in))
+  else
+    max_stable_fo = math.min(max_stable_fo, 1.0 / (1.0 + Bi_out), 1.0 / (1.0 + Bi_in))
+  end
+
+  -- Auto-select a safe internal sub-timestep and substep count so the
+  -- caller can pass a full hour (3600s) without needing to know about
+  -- numerical stability at all.
+  local max_stable_dt = max_stable_fo * dx * dx / alpha_diff
   local n_substeps = math.max(1, math.ceil(dt_seconds / max_stable_dt))
   local sub_dt = dt_seconds / n_substeps
 
@@ -189,20 +206,16 @@ function M.step(wall, T_outside_forcing_c, T_inside_c, dt_seconds, h_outside, h_
         -- through to the i==1 branch below, which used a plain
         -- unscaled Fo weight for the room side instead of the proper
         -- Fo*Bi_in film-coefficient term -- fixed 2026-08-11.
-        local Bi_out = h_outside * dx / wall.k
-        local Bi_in = h_inside * dx / wall.k
         wall.layers[i] = old[i] + Fo * Bi_out * (T_outside_forcing_c - old[i])
           + Fo * Bi_in * (T_inside_c - old[i])
 
       elseif i == 1 then
         -- outermost layer: conducts to layer 2 internally, exchanges
         -- with outside forcing temperature via surface film coefficient
-        local Bi_out = h_outside * dx / wall.k -- Biot-number-style surface term
         wall.layers[i] = old[i] + Fo * (old[2] - old[i]) + Fo * Bi_out * (T_outside_forcing_c - old[i])
 
       elseif i == wall.n_layers then
         -- innermost layer: conducts to layer n-1, exchanges with room air
-        local Bi_in = h_inside * dx / wall.k
         wall.layers[i] = old[i] + Fo * (old[i - 1] - old[i]) + Fo * Bi_in * (T_inside_c - old[i])
 
       else
