@@ -876,8 +876,7 @@ function M.compute(params)
         })
         table.insert(warnings, "WALLFD_USED: room temperature computed via the multi-layer "
           .. "finite-difference wall model instead of the lumped single-node model; known "
-          .. "~12-14% decrement-factor gap vs. its CIBSE reference target -- see "
-          .. "handoff/HANDOFF.md task #2")
+          .. "~12-14% decrement-factor gap vs. its CIBSE reference target")
         if params.custom_tau_hours then
           table.insert(warnings, "WALLFD_CUSTOMTAU_IGNORED: custom_tau_hours is a lumped-model-only "
             .. "concept; wall_fd uses real thickness/material/n_layers instead -- use "
@@ -888,7 +887,7 @@ function M.compute(params)
           table.insert(warnings, "WALLFD_WORSTCASE_DIVERGENCE: worst_case_sealed_room removes the "
             .. "lumped model's masking infiltration pull, exposing that it has no amplitude-damping "
             .. "mechanism (unlike wall_fd's real decrement-factor physics) -- the two models can "
-            .. "diverge by ~20C here on real data; see handoff/HANDOFF.md task #2")
+            .. "diverge by 10-20C+ here depending on conditions")
         end
       else
         T_room = M.lagged_room_temp_c(history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
