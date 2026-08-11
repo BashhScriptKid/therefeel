@@ -1258,13 +1258,21 @@ covered or genuinely out of scope.
    session) but it's never threaded through `therefeel.lua`'s
    `compute()`. Fresh snow has albedo ~0.8–0.9 — a large, real
    difference in ground-reflected solar radiation that this project
-   currently can't represent at all. **Precipitation type** (a real,
-   directly-reported field from most weather providers, including
-   Windy — no need to infer it from freezing altitude) is the natural
-   trigger a caller would use to decide when to override it. Cheap,
-   well-scoped: add `params.solar_floor_reflectance`, same
-   direct-override shape as `solar_svv`/`wind_z_ref_m`/
-   `h_c_turbulence_factor`, default 0.2 unchanged for existing callers.
+   currently can't represent at all. **Design finalized (2026-08-12):
+   no separate `precipitation_type` param/enum.** Only `snow` vs.
+   everything else would functionally matter for a fixed-category
+   mapping, which is over-scoped API surface for a binary decision —
+   and even within "it's snowing," how much ground is actually covered
+   (fresh powder vs. a wintry mix melting into slush) is a real,
+   continuous judgment call this project has no way to make on a
+   caller's behalf regardless of what category label a weather provider
+   attaches. So: just `params.solar_floor_reflectance`, a direct numeric
+   override, same shape as `solar_svv`/`wind_z_ref_m`/
+   `h_c_turbulence_factor`, default 0.2 unchanged for existing callers —
+   the caller decides the real value (full snow ≈0.8-0.9, partial/wintry
+   mix somewhere lower, e.g. ~0.4-0.5) using their own knowledge of
+   actual ground conditions, not a category string this project would
+   have to translate.
 2. **WBGT (Wet Bulb Globe Temperature) as a second output value.** Not
    a physics improvement to `feels_like_c` (the underlying Lu-Romps
    vapor-pressure physics is already more direct/accurate than what
@@ -1321,6 +1329,18 @@ recorded so this doesn't get re-litigated from scratch later:**
   exact ambiguity (gust/mean averaging-period pairing) was the specific
   blocker that stalled the earlier turbulence-intensity-from-gust-factor
   investigation.
+
+**Also planned, after v3's actual features land (not before, to avoid
+rewriting it once the API surface changes again):** real user-facing
+documentation. Everything written so far (`CLAUDE.md`, this file,
+`citations.md`) is authored *for* an AI assistant with full session
+context, not for a civil engineer or developer picking this project up
+cold — there's no plain README covering what this is, how to build it,
+the CLI flag reference, or example invocations. Given this project's
+actual stated audience (civil engineers, per the ACH50/WBGT/
+worst-case-sealed-room work), that's a real gap, not just polish, but
+it belongs after v3 specifically so it documents the real final API
+surface once, not twice.
 
 ---
 
