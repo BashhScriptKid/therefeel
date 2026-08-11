@@ -273,13 +273,25 @@ Environment*, 265, 111983. doi:10.1016/j.buildenv.2024.111983.
   cross-checked with multiple targeted queries — not the primary PDF
   directly.
 - **`Z_ref` is never stated in either the 2024 paper or (as far as
-  queryable) the 1998 source it cites.** Assumed 10m — the
-  near-universal reference height for this class of urban power-law
-  wind profile in the wind-engineering literature (matches the standard
-  meteorological station height this project's other wind data,
-  Open-Meteo's `wind_ms`, already uses) — but this is an *inferred*
-  assumption, not a quoted fact. Flag accordingly wherever this formula
-  is used.
+  queryable) the 1998 source it cites — and confidence in the earlier
+  "assume 10m" inference is now downgraded (2026-08-11), not confirmed.**
+  Checked AIJ's own formal wind-profile convention (AIJ Recommendations
+  for Loads on Buildings) — the same organization whose terrain-category
+  framework this α=0.27 exponent sits closest to (between category C's
+  0.22 and D's 0.30). That convention does NOT reference 10m: it defines
+  power-law profiles against a *gradient height* `Zg` of 300–550m
+  depending on terrain category (`U(z)/U(Zg) = (z/Zg)^α`). If Meng &
+  Hibi's wind-tunnel profile follows this building-code-style
+  gradient-height convention rather than a simple 10m meteorological
+  one, `Z_ref` could plausibly be ~450–500m, not 10m — a much larger,
+  more consequential error in plugging Open-Meteo's 10m `wind_ms`
+  directly into `h_c = 10.25·U_AVE^0.73` than previously stated. No
+  source found resolves which convention Meng & Hibi's specific setup
+  actually used. **Downgraded from "well-supported by convention" to
+  "a real, unresolved two-way ambiguity"** — still implemented as
+  `Z_ref=10m` in `therefeel.lua` (no code change made alongside this
+  correction), but the confidence claim in code comments/HANDOFF.md
+  should not overstate this.
 
 **Mairiaux, P., Malchaire, J., and Candas, V. (1987).** "Prediction of
 mean skin temperature in warm environments." *European Journal of

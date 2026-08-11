@@ -189,9 +189,12 @@ function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, sh
   })
 
   -- h_c: Abouelhamd, Kuga & Ito (2024) single-standing-person outdoor
-  -- CFD formula, validated 0.71-14.23 m/s (assumes wind_ms is a 10m
-  -- reference height by convention -- Z_ref isn't stated in the source,
-  -- see citations.md). h_r: ASHRAE's stock indoor-calibrated constant,
+  -- CFD formula, validated 0.71-14.23 m/s (assumes wind_ms is the
+  -- formula's Z_ref -- Z_ref isn't stated in the source, and unlike
+  -- earlier believed this isn't a safe "10m by convention" assumption:
+  -- AIJ's own wind-loading convention for this exponent references a
+  -- 300-550m gradient height instead, an unresolved real ambiguity, see
+  -- citations.md). h_r: ASHRAE's stock indoor-calibrated constant,
   -- used as-is and flagged -- the real temperature-dependent form needs
   -- a clothed-surface-temperature this project can't currently supply
   -- without a physiological submodel it deliberately doesn't have.

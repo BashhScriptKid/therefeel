@@ -450,14 +450,25 @@ Two real candidate sources, both standing-posture-matched:
    (e.g. the documented `wind_ms=3.7` CLI example). `U_AVE` is a
    body-averaged velocity (ground→1.8m) via a power-law profile
    (`u=U_ref·(y/Z_ref)^0.27`, exponent from Meng & Hibi 1998 wind-tunnel
-   data). **`Z_ref` is never stated in either paper** — inferred as 10m
-   from convention (near-universal reference height for this class of
-   urban power-law profile in wind engineering; matches Open-Meteo's own
-   `wind_ms` station height) rather than confirmed by quote. Flag this
-   as an inferred assumption in the implementation, same treatment as
-   `WALLLAG_SYNTHETIC_HISTORY_USED`'s honesty pattern. Chosen over the
-  ASHRAE table for the much wider validated range and exact
-  single-person (not crowd) match.
+   data). **`Z_ref` is never stated in either paper**, implemented as
+   10m in `therefeel.lua` — but confidence in that assumption was
+   **downgraded 2026-08-11**, not confirmed further. Follow-up digging
+   found AIJ's own formal wind-loading convention (the organization
+   whose terrain categories this α=0.27 exponent sits closest to)
+   defines this style of power-law profile against a *gradient height*
+   of 300–550m, not 10m — a real, unresolved two-way ambiguity between
+   "simple meteorological 10m reference" and "AIJ-style gradient-height
+   reference," not the "well-supported by convention" claim originally
+   made. If the latter convention applies, `Z_ref` could plausibly be
+   ~450–500m, meaning `wind_ms` (Open-Meteo's 10m reading) would be
+   plugged into `h_c=10.25·U_AVE^0.73` several multiples too small
+   relative to what the formula expects — a much bigger deal than
+   originally flagged. No source found resolves which convention Meng &
+   Hibi's specific wind-tunnel setup used; not fixed in code, flagged
+   here and in `citations.md` so the confidence claim doesn't overstate
+   itself. Chosen over the ASHRAE table for the much wider validated
+   range and exact single-person (not crowd) match — that reasoning
+   still holds regardless of this `Z_ref` question.
 
 **`h_r` (radiative coefficient) — NOT implemented, stopped at a real
 data ceiling, not a literature ceiling.** ASHRAE's stock constant
