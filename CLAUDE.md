@@ -256,19 +256,20 @@ which physical mechanism applies:
    at 1.0 m/s), and the personalized-body-geometry scope question (DuBois
    reference body in `heatindex_extended.lua`) that was deliberately
    *not* taken on as part of this fix.
-2. **`wall_fd.lua`'s room/wall coupling: fixed, but the investigation it
-   triggered surfaced a deeper, still-open modeling gap.** The coupling
-   itself is fixed (two independent methods, cross-validated). What
-   looked like a "physically backwards layer profile" bug turned out to
-   be real decrement-delay physics, confirmed against both a real CIBSE
-   reference and an exact closed-form analytical solution (Stephenson
-   1957). The actual open question now: the wall's decrement *factor*
-   (amplitude damping) can't be matched to a real reference wall by any
-   single homogeneous material (checked exhaustively, including two
-   composite-material hypotheses — dense plaster and mortar joints, both
-   tested with real material data and ruled out). See
-   `handoff/HANDOFF.md` task #2 for the full chain of reasoning — do
-   **not** re-guess another composite-material variant without a new,
-   specific reason to expect a different result from the plaster/mortar
-   checks. Still not wired into `therefeel.lua` as a replacement for the
-   lumped model.
+2. **`wall_fd.lua`'s room/wall coupling: fixed.** The coupling itself is
+   fixed (two independent methods, cross-validated). What looked like a
+   "physically backwards layer profile" bug turned out to be real
+   decrement-delay physics, confirmed against a real CIBSE reference and
+   an exact closed-form analytical solution (Stephenson 1957). **A
+   subsequent "no homogeneous material can match CIBSE's decrement
+   factor" conclusion (from an earlier pass at this task) was itself
+   wrong, and retracted 2026-08-11** — traced to a missing square root
+   in a scratch reference calculation (never committed as code), not a
+   real physics limitation. Corrected: this project's actual wall
+   parameters give `f≈0.45-0.48` against CIBSE's `f=0.42` target — a
+   ~12-14% gap, not the ~3x previously believed. See
+   `handoff/HANDOFF.md` task #2's "MAJOR CORRECTION" entry for the full
+   derivation and what it changes. Still not wired into `therefeel.lua`
+   as a replacement for the lumped model — no longer blocked on an
+   unexplained physics gap, but still needs explicit sign-off before
+   shipping as a replacement.

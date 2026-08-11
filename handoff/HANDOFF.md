@@ -802,6 +802,16 @@ loose room/wall coupling.
      without a genuinely new angle; the CIBSE-methodology question is
      the only real thread left, and it needs primary-source access this
      session doesn't currently have.
+   - **RETRACTED, same day (2026-08-11):** the "genuinely exhausted"
+     verdict above, and the U-value cross-check that seemed to reinforce
+     it, both rested on the same wrong `f≈0.13-0.14` figure — see the
+     "MAJOR CORRECTION" entry further down this section for what was
+     actually wrong (a missing square root in the reference calculation,
+     found once a real copy of CIBSE Guide A became available instead of
+     secondary summaries). The U-value check itself was fine (still
+     true, still useful) — it was checked against the wrong companion
+     number, which made an unrelated-but-correct fact look like it was
+     confirming a mistaken conclusion.
    - **Unrelated bug found along the way, FIXED 2026-08-11:** `step()`'s
      auto-substep stability check only enforced the bulk Fourier number
      (`Fo <= 0.5`) for interior nodes; it didn't account for the boundary
@@ -816,10 +826,61 @@ loose room/wall coupling.
      24h, vs. the prior blow-up); the default `h_outside=20`/`h_inside=8`
      case is unaffected (`Fo` was already well under the tighter bound at
      those film coefficients) — same smooth monotonic profile as before.
-3. Only after resolving #2, consider wiring this into `therefeel.lua`'s
-   `compute()` as either a replacement for or an alternative mode
-   alongside the existing lumped model — same caution as before, do not
-   ship as a silent replacement without validating the discrepancy.
+
+**MAJOR CORRECTION (2026-08-11): the "no homogeneous material can jointly
+satisfy CIBSE's targets" conclusion above was wrong, and traced to a real
+bug in the reference calculation, not a physics limitation.** Got
+access to a real copy of CIBSE Guide A (not just secondary summaries)
+and found its own fully-worked example (Appendix 3.A6, "Example 3.11"):
+`L=0.22m, ρ=1700, λ=0.84, c=800, Rsi=0.12, Rse=0.06 → U=2.3, f=0.53,
+lag=6.0h`. Reproducing this by hand to sanity-check the Stephenson
+formula against a source with known-correct answers (rather than trusting
+the earlier scratch calculation) surfaced the bug: CIBSE's Eq. 3.71 for
+the parameter `p` requires a **square root**
+(`p = √(π·L²·ρc/86400λ)`) that was missing from whatever calculation
+produced the earlier `f≈0.13-0.14` figure (confirmed by reproducing the
+bug myself first — without the sqrt, `p` comes out ~1.7x too large and
+`f` collapses to ~0.17 instead of the correct 0.53 for CIBSE's own
+example). That earlier, wrong `f≈0.13` was never committed as code (it
+was a one-off scratch calculation, not part of `wall_fd.lua`) — but it
+was the sole basis for the 56-combination grid search and the closed-form
+"impossibility" proof, so both of those conclusions are retracted along
+with it.
+
+**Corrected result, using the now CIBSE-verified-correct formula on this
+project's actual wall parameters** (15%/85% concrete/brick blend,
+`k=0.89, ρ=1960, c=846`, `h_outside=20`, `h_inside=8`):
+`L=0.22m → f=0.479, lag=6.62h`; `L=0.23m → f=0.453, lag=6.94h` — **against
+CIBSE's target of f=0.42, lag=7.4h, that's ~12-14% off, not ~3x.** A
+completely different, far more modest gap than previously documented.
+
+**Cross-checked against `wall_fd.lua`'s own FD simulation** (periodic
+steady-state, sinusoidal forcing, run to full day-over-day convergence):
+the FD model converges to this same corrected analytical value as
+spatial resolution increases (`n_layers=8→0.574`, `20→0.513`,
+`40→0.495`, continuum limit `0.479`) — confirming `wall_fd.lua`'s actual
+finite-difference physics was never the bug either; the default
+`n_layers=8` has a real but modest ~20% discretization-driven
+overestimate on top of the ~12-14% analytical gap, both far smaller than
+previously believed.
+
+**Practical upshot:** the remaining `f` gap (~12-14%) is now small enough
+that it's a plausible target for real refinement (material property
+precision, CIBSE methodology details, or even just accepting it as
+close-enough) rather than a wall requiring "new physics" to explain.
+This also means item 3 below (wiring `wall_fd.lua` into `compute()`) is
+much closer to viable than previously stated — worth revisiting with the
+user rather than treating as blocked.
+
+3. **Revised**, given the correction above: wiring `wall_fd.lua` into
+   `therefeel.lua`'s `compute()` is no longer blocked on an
+   "unexplained 3x physics gap" — the remaining ~12-14% factor gap is
+   small enough to ship with an honest caveat, or to try closing further
+   (e.g. bumping default `n_layers` above 8 to shave off the
+   discretization-driven portion of the gap first). Still needs explicit
+   user sign-off before replacing/augmenting the existing lumped model —
+   same caution as always, just a much better starting position than
+   documented before this correction.
 
 ---
 

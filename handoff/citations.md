@@ -318,6 +318,30 @@ method, not a novel derivation; its current known bug (Section 6 of the
 technical report / `HANDOFF.md` live task #2) is in the model's
 room-air coupling logic, not in this underlying numerical method.
 
+**CIBSE Guide A: Environmental Design** (CIBSE, ~2003/2005 edition —
+local copy obtained 2026-08-11, primary source, not paywalled once
+accessed). Source of:
+- The reference decrement-factor/lag target used to validate
+  `wall_fd.lua`'s periodic-steady-state response (originally cited via
+  secondary web summaries as "Table 3.49, 220mm brick: f=0.42, lag=7.4h"
+  — the primary text's own worked example, Appendix 3.A6 "Example 3.11,"
+  gives a related but distinct case: `L=0.22m, ρ=1700, λ=0.84, c=800,
+  Rsi=0.12, Rse=0.06 → U=2.3, f=0.53, lag=6.0h`).
+- Appendix 3.A6's full matrix-method formula (Eqs. 3.66–3.91) for
+  admittance/decrement-factor/surface-factor, the same method Stephenson
+  (1957) originates and CIBSE's own tables trace back to. **Reproducing
+  this exact worked example by hand (2026-08-11) surfaced a real bug in
+  this project's earlier scratch derivation of the same formula**: Eq.
+  3.71's `p = √(π·L²·ρc/86400·λ)` requires a square root that was
+  missing from the earlier (uncommitted, scratch-only) calculation,
+  which silently overestimated `p` by ~1.7x and collapsed the computed
+  decrement factor to roughly a third of the correct value. This was the
+  actual root cause of the previously-documented "no homogeneous
+  material can jointly satisfy CIBSE's targets" conclusion in
+  `HANDOFF.md` task #2 — now retracted; see `HANDOFF.md`'s "MAJOR
+  CORRECTION (2026-08-11)" entry for the corrected numbers and what they
+  change.
+
 ## Weather data source
 
 **Open-Meteo** (`https://api.open-meteo.com`) — free, no-API-key-required
