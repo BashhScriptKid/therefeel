@@ -266,13 +266,17 @@ directly reading the primary-source PDF confirmed `Z_ref` has no stated
 numeric value anywhere in the paper (see `handoff/citations.md` for the
 full verification chain, including several real-citation-wrong-paper
 mixups from AI research tools along the way — resolved only by reading
-the actual PDF). `h_r` is still the ASHRAE indoor-calibrated
-constant, explicitly out-of-range for this project's hot outdoor cases
-— the real fix needs a clothed-surface-temperature this project can't
-currently supply (see `handoff/HANDOFF.md` task #1 follow-up for the
-full chain, including why that path was abandoned rather than forced).
-SHARP angle is still fixed at 0 — worst-case, always facing the sun —
-rather than modeling actual body orientation.)
+the actual PDF). `h_r` is now the real temperature-dependent formula too
+(`h_r=4·ε·σ·(A_r/A_D)·T̄m³`, ASHRAE Ch.9 Eq.35) — resolved 2026-08-11 via
+the standard ISO 7730/ASHRAE 55 (Fanger 1970) clothing-surface-temperature
+fixed-point iteration (`solar_gain.clothing_surface_temp_c`, ported from
+`pythermalcomfort`'s real implementation and cross-validated against it),
+which needed no core-body-temperature state — unlike the two dynamic
+skin-temperature regressions (Mairiaux, Mehnert) chased and rejected
+first (see `handoff/HANDOFF.md` task #1 follow-up for the full chain).
+Neither `h_c` nor `h_r` has an unresolved stock-constant caveat left in
+this chain. SHARP angle is still fixed at 0 — worst-case, always facing
+the sun — rather than modeling actual body orientation.)
 
 ## Input validation philosophy (keep consistent)
 

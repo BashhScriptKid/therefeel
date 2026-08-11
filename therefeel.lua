@@ -46,6 +46,15 @@ M.config = {
   -- material blend (informational / for future re-derivation of tau;
   -- not directly consumed by the runtime calc, tau above is the actual knob)
   material_blend = { concrete = 0.15, brick = 0.85 },
+
+  -- reference body activity/clothing for the clothing-surface-temperature
+  -- solve (h_r derivation) -- ASHRAE 55: 70 W/m^2 = 1.2 met, "standing,
+  -- relaxed" (matches this project's standing-posture default elsewhere);
+  -- 0.36 clo = "walking shorts, short-sleeve shirt" (matches this
+  -- project's hot-climate real test locations). See
+  -- solar_gain.clothing_surface_temp_c and handoff/citations.md.
+  solar_met_wm2 = 70.0,
+  solar_clo = 0.36,
 }
 
 -- ============================================================
@@ -144,13 +153,15 @@ local solar_position = require("solar_position")
 local solar_gain = require("solar_gain")
 
 --[[
-  solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded,
-                      solar_asw, solar_posture)
+  solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg,
+                      shaded, solar_asw, solar_posture)
 
   Real ASHRAE 55 Appendix C SolarCal methodology (solar_gain.lua), not a
   guessed direct/diffuse weighting -- see handoff/HANDOFF.md task #1 for
   the derivation. Superseded the old k_direct/k_diffuse constants (2026-08-10).
 
+  temp_c: air temperature (C) -- needed for t_r = temp_c + delta_mrt, which
+    feeds both the operative-temperature weighting and the h_r solve below.
   direct_wm2, diffuse_wm2: from Open-Meteo's direct_radiation / diffuse_radiation
   altitude_deg: solar altitude, degrees above horizon (0 = horizon, 90 = overhead)
   shaded: boolean -- true for shaded exposure, false for direct/unshaded.
@@ -177,16 +188,16 @@ local solar_gain = require("solar_gain")
   delta_mrt), so the increment fed into heat_index_c is (1-A)*delta_mrt.
   A = h_c/(h_c+h_r) (ASHRAE Fundamentals Ch.9 Eq.8, a real physical
   weighting, not curve-fit) -- see solar_correction_c's body for the h_c/
-  h_r sourcing (handoff/citations.md has the full derivation and the
-  2026-08-11 investigation that resolved h_c and hit a real data ceiling
-  on h_r).
+  h_r sourcing (handoff/citations.md has the full derivation; both h_c
+  and h_r are now real formulas, resolved 2026-08-11).
 ]]
-function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
+function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
   local include_direct = not shaded
   local dmrt = solar_gain.delta_mrt(altitude_deg, 0.0, direct_wm2, diffuse_wm2, include_direct, {
     asw = solar_asw,
     posture = solar_posture,
   })
+  local t_r = temp_c + dmrt
 
   -- h_c: Abouelhamd, Kuga & Ito (2024) single-standing-person outdoor
   -- CFD formula, h_c = 10.25*U_AVE^0.73, validated on U_AVE 0.71-14.23
@@ -202,13 +213,24 @@ function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, sh
   -- single data point (see handoff/citations.md for the full multi-tool
   -- verification history behind this number, including several
   -- real-citation-wrong-paper mixups from AI research tools along the
-  -- way). h_r: ASHRAE's stock indoor-calibrated constant, used as-is
-  -- and flagged -- the real temperature-dependent form needs a
-  -- clothed-surface-temperature this project can't currently supply
-  -- without a physiological submodel it deliberately doesn't have.
+  -- way).
   local U_AVE = 0.71 * wind_ms -- U_AVE/U_ref ratio at Z_ref=2.64m; wind_ms treated as U_ref
   local h_c = 10.25 * U_AVE ^ 0.73
-  local h_r = 4.71
+
+  -- h_r: real ASHRAE Fundamentals Ch.9 Eq.35 formula,
+  -- h_r = 4*eps*sigma*(Ar/AD)*Tm^3, replacing the old ASHRAE indoor
+  -- stock constant (4.71) -- resolved 2026-08-11 after finding a
+  -- steady-state (not dynamic-ODE) way to estimate the clothed-surface
+  -- temperature t_cl the formula needs: the real ISO 7730/ASHRAE 55
+  -- (Fanger 1970) fixed-point iteration, ported in
+  -- solar_gain.clothing_surface_temp_c. No core-body-temperature state
+  -- required, unlike every other t_cl proxy investigated (Mairiaux,
+  -- Mehnert, Lai et al. -- see handoff/HANDOFF.md task #1 follow-up).
+  local t_cl = solar_gain.clothing_surface_temp_c(temp_c, t_r, wind_ms, M.config.solar_met_wm2, M.config.solar_clo)
+  local T_m = ((t_cl + 273.15) + (t_r + 273.15)) / 2.0
+  local eps, sigma, ar_ad = 0.95, 5.67e-8, 0.73 -- standing; see citations.md
+  local h_r = 4.0 * eps * sigma * ar_ad * T_m ^ 3
+
   local A = h_c / (h_c + h_r)
 
   return (1.0 - A) * dmrt
@@ -216,7 +238,7 @@ end
 
 function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture)
   local base, region = M.heat_index_c(temp_c, rh)
-  local solar = M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
+  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
   return base + solar, region
 end
 
@@ -834,7 +856,7 @@ function M.compute(params)
         and params.wind_ms >= M.config.wind_chill_min_wind_ms
       if applicable then
         local base = M.wind_chill_c(params.temp_c, params.wind_ms)
-        local solar = M.solar_correction_c(params.direct_wm2, params.diffuse_wm2,
+        local solar = M.solar_correction_c(params.temp_c, params.direct_wm2, params.diffuse_wm2,
           params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture)
         feels_like_c = base + solar
         region = nil -- wind chill doesn't come from the heat-index solver, no region applies

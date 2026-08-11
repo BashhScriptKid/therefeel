@@ -575,8 +575,40 @@ Chased two published skin-temp regressions as `t_cl` proxies:
 Also identified but unaddressable with this project's data: turbulence
 intensity swings `h_c` by 30–50% in the pedestrian-wind literature, and
 Open-Meteo (this project's only weather source) doesn't report it.
-**Verdict: ship `h_c` alone; leave `h_r` as the flagged ASHRAE indoor
-constant, out-of-range-but-undocumented-further for hot outdoor cases.**
+
+**RESOLVED and IMPLEMENTED (2026-08-11).** Both prior `t_cl` proxies
+(Mairiaux, Mehnert) failed because they were *dynamic skin-temperature
+regressions* — either too narrow a wind range, or requiring a
+physiological state (`T_re`) this project can't track. The actual fix
+was a different category entirely: the standard **ISO 7730/ASHRAE 55
+(Fanger 1970) clothing-surface-temperature fixed-point iteration** —
+steady-state and algebraic, not a dynamic ODE, so no core-body-temperature
+state needed at all. Found via LeapSpace (given an *open* "propose a
+derivation" prompt rather than a narrow verification one — see the note
+on the `Z_ref` saga above about the difference this makes), then sourced
+directly from `pythermalcomfort`'s real implementation
+(`_pmv_ppd_optimized.py`, fetched via `curl`/`gh api` against GitHub's
+raw content, working around a redirect at the expected `src/`-prefixed
+path). Ported to `solar_gain.clothing_surface_temp_c` and
+cross-validated against a pure-Python reimplementation of the same
+source: exact match to 4 decimal places across four test cases,
+including the well-known ASHRAE textbook near-neutral case
+(25°C/25°C/0.1m/s/1.2met/0.5clo → `t_cl=30.16°C`, matches the standard
+reference value).
+
+**Implemented in `solar_correction_c`:** `t_cl` solved via the real
+iteration using `M.config.solar_met_wm2=70` (1.2 met, "standing,
+relaxed") and `M.config.solar_clo=0.36` ("walking shorts, short-sleeve
+shirt") — both already resolved earlier in this same investigation, no
+new constants needed. `T̄m = mean(t_cl, t_r)` in Kelvin, then
+`h_r = 4·ε·σ·(A_r/A_D)·T̄m³` — the real, temperature-dependent formula,
+not the ASHRAE indoor stock constant. Verified end-to-end through both
+`compute()` and the actual `ipc_entry.lua` CLI path (identical output).
+This closes out both halves of the `A=h_c/(h_c+h_r)` operative-temperature
+weighting with real, cited, working formulas — nothing left flagged as
+an unresolved stock constant in this specific chain. Turbulence
+intensity remains a real, separate, still-unaddressable limitation
+(different mechanism, different gap).
 
 ---
 

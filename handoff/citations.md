@@ -266,12 +266,12 @@ chapter-excerpt level reached). Source of:
   below, chosen instead for its wider validated wind range. Kept here
   as the fallback/cross-check candidate.
 - Eq. 35 (simplified form): radiative heat transfer coefficient
-  `h_r = 4·ε·σ·(A_r/A_D)·T̄m³`, and the stock constant (`0.83
-  Btu/h·ft²·°F` ≈ 4.71 W/m²K) explicitly scoped by ASHRAE to "typical
-  indoor temperatures" — **used as-is, flagged out-of-range**, for this
-  project's hot outdoor use case; the temperature-dependent form was
-  investigated but blocked (see `HANDOFF.md`). `A_r/A_D` = 0.73
-  (standing) / 0.70 (sitting) per Fanger (1970).
+  `h_r = 4·ε·σ·(A_r/A_D)·T̄m³` — **this is the form actually implemented**
+  (2026-08-11), not the stock indoor constant (`0.83 Btu/h·ft²·°F` ≈
+  4.71 W/m²K) it was flagged-as-using earlier. `A_r/A_D` = 0.73
+  (standing) / 0.70 (sitting) per Fanger (1970). `T̄m` needs `t_cl`
+  (clothed surface temperature) — see the Fanger/ISO 7730 entry below
+  for how that's now solved for.
 
 **Abouelhamd, I. M. S., Kuga, K., and Ito, K. (2024).** "Convective heat
 transfer and drag coefficients of human body in multiple crowd densities
@@ -378,10 +378,34 @@ Physiology*, 82, 52–60.
   this project has no way to estimate; fixing it at a resting-normal
   value would understate heat stress during sustained exposure,
   conflicting with this project's worst-case-leaning design. **Not
-  adopted** — this is where the `h_r` investigation stopped (see
-  `HANDOFF.md` for the full reasoning: a data ceiling — no turbulence
-  intensity in this project's weather source, Open-Meteo — not a
-  literature ceiling).
+  adopted.**
+
+**Fanger, P.O. (1970).** *Thermal Comfort: Analysis and Applications in
+Environmental Engineering.* Danish Technical Press. (Original source of
+the clothing-surface-temperature fixed-point iteration; standardized in
+ISO 7730 and ASHRAE 55.)
+
+- **This is what actually resolved `h_r`, RESOLVED and IMPLEMENTED
+  2026-08-11** — a fundamentally different category from Mairiaux/Mehnert
+  above: a *steady-state* algebraic iteration for `t_cl`, not a dynamic
+  skin-temperature regression, so no core-body-temperature state is
+  needed at all. Sourced via `pythermalcomfort`'s real implementation
+  (`pythermalcomfort/models/_pmv_ppd_optimized.py`, MIT-licensed,
+  `github.com/CenterForTheBuiltEnvironment/pythermalcomfort` — the same
+  already-trusted source used for `solar_gain.lua`'s `f_p` table),
+  fetched directly via `curl`/GitHub's raw-content API (working around a
+  stale `src/`-prefixed path via `git/trees` API discovery) since
+  earlier `WebFetch` attempts at the docs page didn't surface the actual
+  equations. Ported to `solar_gain.clothing_surface_temp_c`, cross-
+  validated against an independent pure-Python reimplementation of the
+  same source (exact match to 4 decimal places, 4 test cases) and
+  against the well-known ASHRAE textbook near-neutral reference case
+  (25°C/25°C/0.1m/s/1.2met/0.5clo → `t_cl=30.16°C`). Needs `met` (W/m²)
+  and `clo` — this project uses the same `70 W/m²`/`0.36 clo` values
+  already resolved earlier in the wind-`h_c` investigation (ASHRAE 55
+  "standing, relaxed" / "walking shorts, short-sleeve shirt"), no new
+  constants introduced. See `HANDOFF.md`'s "RESOLVED and IMPLEMENTED"
+  entry for the full chain.
 
 ## Numerical methods (wall finite-difference model, open task)
 

@@ -215,4 +215,71 @@ function M.sky_view_factor(building_height_m, street_width_m)
   return math.cos(beta)
 end
 
+--[[
+  clothing_surface_temp_c(t_a, t_r, vr, met_wm2, clo, wme_wm2)
+
+  Real ISO 7730 / ASHRAE 55 (Fanger 1970) clothing surface temperature
+  fixed-point iteration -- faithfully ported from pythermalcomfort's
+  _pmv_ppd_optimized (same faithful-port-then-validate source already
+  trusted for this module's f_p table). Steady-state algebraic
+  iteration, not a dynamic thermoregulation ODE -- no core body
+  temperature required, unlike every other t_cl proxy investigated for
+  this project's h_r gap (Mairiaux 1987, Mehnert 2000, Lai et al. 2017 --
+  see handoff/HANDOFF.md task #1 follow-up for why those were rejected).
+
+  t_a: air temperature (C)
+  t_r: mean radiant temperature (C)
+  vr: relative air velocity (m/s)
+  met_wm2: metabolic rate (W/m^2) -- this project uses 70 (1.2 met,
+    "standing, relaxed", ASHRAE 55) elsewhere, matching this project's
+    standing-posture default
+  clo: clothing insulation (clo units) -- this project uses 0.36
+    ("walking shorts, short-sleeve shirt", ASHRAE 55) elsewhere,
+    matching this project's hot-climate real test locations
+  wme_wm2: external work (W/m^2), defaults to 0 (no work)
+
+  Returns clothing surface temperature (C).
+]]
+function M.clothing_surface_temp_c(t_a, t_r, vr, met_wm2, clo, wme_wm2)
+  wme_wm2 = wme_wm2 or 0.0
+  local icl = 0.155 * clo
+  local mw = met_wm2 - wme_wm2
+
+  local f_cl
+  if icl <= 0.078 then
+    f_cl = 1 + 1.29 * icl
+  else
+    f_cl = 1.05 + 0.645 * icl
+  end
+
+  local hcf = 12.1 * math.sqrt(vr)
+  local hc = hcf
+  local taa = t_a + 273.0
+  local tra = t_r + 273.0
+  local t_cla = taa + (35.5 - t_a) / (3.5 * (6.45 * icl + 0.1))
+
+  local p1 = icl * f_cl
+  local p2 = p1 * 3.96
+  local p3 = p1 * 100
+  local p4 = p1 * taa
+  local p5 = (308.7 - 0.028 * mw) + (p2 * (tra / 100.0) ^ 4)
+  local xn = t_cla / 100
+  local xf = t_cla / 50
+  local eps = 0.00015
+
+  local n = 0
+  while math.abs(xn - xf) > eps do
+    xf = (xf + xn) / 2
+    local hcn = 2.38 * math.abs(100.0 * xf - taa) ^ 0.25
+    hc = math.max(hcn, hcf)
+    xn = (p5 + p4 * hc - p2 * xf ^ 4) / (100 + p3 * hc)
+    n = n + 1
+    if n > 150 then
+      error("clothing_surface_temp_c: exceeded max iterations")
+    end
+  end
+
+  return 100 * xn - 273.0
+end
+
 return M
