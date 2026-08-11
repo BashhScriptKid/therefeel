@@ -362,7 +362,11 @@ Environment*, 265, 111983. doi:10.1016/j.buildenv.2024.111983.
   equivalent to `h_c≈7.98·wind_ms^0.73`, not the previous
   `10.25·wind_ms^0.73`. See `HANDOFF.md`'s "RESOLVED and IMPLEMENTED"
   entry for the full verification chain and its caveats (rests on one
-  worked-example data point; assumes `wind_ms≈U_ref`).
+  worked-example data point; assumes `wind_ms≈U_ref`). **Made
+  overridable** via `params.wind_z_ref_m`/`solar_gain.wind_uave_ratio`
+  (2026-08-11) since `Z_ref=2.64m` is a flagged approximation, not a
+  settled fact — a caller with a better-known reference height/
+  convention can supply it directly instead of inheriting the default.
 
 **Mairiaux, P., Malchaire, J., and Candas, V. (1987).** "Prediction of
 mean skin temperature in warm environments." *European Journal of

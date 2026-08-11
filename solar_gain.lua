@@ -282,4 +282,33 @@ function M.clothing_surface_temp_c(t_a, t_r, vr, met_wm2, clo, wme_wm2)
   return 100 * xn - 273.0
 end
 
+--[[
+  wind_uave_ratio(z_ref_m)
+
+  Ratio U_AVE/U_ref for Abouelhamd, Kuga & Ito (2024)'s body-averaged
+  wind velocity power-law profile (see therefeel.lua's solar_correction_c
+  h_c derivation), as a function of the profile's reference height
+  Z_ref -- derived from the paper's own integration:
+  U_AVE/U_ref = (1/(1+alpha)) * (H_body/Z_ref)^alpha, alpha=0.27
+  (Meng & Hibi 1998 exponent), H_body=1.8m (ground to head, per the
+  paper's own definition of U_AVE).
+
+  z_ref_m (optional): defaults to 2.64m, back-solved 2026-08-11 from the
+  paper's own worked example (U_ref=1.0 -> U_AVE=0.71) since Z_ref is
+  never stated numerically in the paper itself -- see
+  handoff/citations.md for the full verification chain (this rests on a
+  single data point, and the "assume 10m" alternative was independently
+  investigated and downgraded, not adopted). Pass a real z_ref_m here if
+  you know your wind data's actual reference height/convention (e.g. a
+  weather provider that documents a 10m gradient reference, or a
+  pedestrian-level sensor) -- this project's own default remains an
+  approximation, not a settled fact.
+]]
+function M.wind_uave_ratio(z_ref_m)
+  z_ref_m = z_ref_m or 2.64
+  local alpha = 0.27
+  local h_body = 1.8
+  return (1.0 / (1.0 + alpha)) * (h_body / z_ref_m) ^ alpha
+end
+
 return M

@@ -194,7 +194,7 @@ local solar_gain = require("solar_gain")
   h_r sourcing (handoff/citations.md has the full derivation; both h_c
   and h_r are now real formulas, resolved 2026-08-11).
 ]]
-function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv)
+function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m)
   local include_direct = not shaded
   local dmrt = solar_gain.delta_mrt(altitude_deg, 0.0, direct_wm2, diffuse_wm2, include_direct, {
     asw = solar_asw,
@@ -217,8 +217,10 @@ function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude
   -- single data point (see handoff/citations.md for the full multi-tool
   -- verification history behind this number, including several
   -- real-citation-wrong-paper mixups from AI research tools along the
-  -- way).
-  local U_AVE = 0.71 * wind_ms -- U_AVE/U_ref ratio at Z_ref=2.64m; wind_ms treated as U_ref
+  -- way). wind_z_ref_m lets a caller who knows their wind data's real
+  -- reference height override the 2.64m default -- see
+  -- solar_gain.wind_uave_ratio's doc comment.
+  local U_AVE = solar_gain.wind_uave_ratio(wind_z_ref_m) * wind_ms -- wind_ms treated as U_ref
   local h_c = 10.25 * U_AVE ^ 0.73
 
   -- h_r: real ASHRAE Fundamentals Ch.9 Eq.35 formula,
@@ -240,9 +242,9 @@ function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude
   return (1.0 - A) * dmrt
 end
 
-function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv)
+function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m)
   local base, region = M.heat_index_c(temp_c, rh)
-  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv)
+  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m)
   return base + solar, region
 end
 
@@ -569,6 +571,17 @@ local wall_fd = require("wall_fd")
                                                -- -- e.g. 20/15 (dense urban) gives f_svv
                                                -- around 0.3. Both required together if
                                                -- used; ignored if solar_svv is also given.
+    wind_z_ref_m    = <m, optional>           -- outdoor only: reference height for the
+                                               -- Abouelhamd et al. (2024) h_c wind-speed
+                                               -- conversion (see solar_correction_c). This
+                                               -- project defaults to 2.64m, back-solved from
+                                               -- the paper's own worked example since Z_ref
+                                               -- is never stated numerically in the source
+                                               -- (see handoff/citations.md) -- pass a real
+                                               -- value here if you know your wind data's
+                                               -- actual reference height/convention (e.g. a
+                                               -- provider documenting a 10m gradient
+                                               -- reference, or a pedestrian-level sensor).
     history         = { ... }                 -- required only for indoor + shaded=false
                                                -- (direct_indoors); see lagged_room_temp_c.
                                                -- PREFERRED over hi_temp_c/lo_temp_c below --
@@ -933,6 +946,8 @@ function M.compute(params)
       "building_height_m only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
     warn_if_present("street_width_m", "SOLARGAIN_SVV_IGNORED",
       "street_width_m only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
+    warn_if_present("wind_z_ref_m", "SOLARGAIN_ZREF_IGNORED",
+      "wind_z_ref_m only applies to location=outdoor (feeds the h_c wind-speed conversion); ignored here")
   end
 
   local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
@@ -968,7 +983,7 @@ function M.compute(params)
       if applicable then
         local base = M.wind_chill_c(params.temp_c, params.wind_ms)
         local solar = M.solar_correction_c(params.temp_c, params.direct_wm2, params.diffuse_wm2,
-          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv)
+          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m)
         feels_like_c = base + solar
         region = nil -- wind chill doesn't come from the heat-index solver, no region applies
         table.insert(warnings, string.format(
@@ -982,11 +997,11 @@ function M.compute(params)
         table.insert(warnings, "WINDCHILL_NOOP: outside NWS formula's validity range (" .. reason
           .. "); computed via heat index instead")
         feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv)
+          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m)
       end
     else
       feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv)
+        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m)
     end
 
   else -- indoor

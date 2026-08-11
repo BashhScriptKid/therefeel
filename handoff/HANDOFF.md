@@ -532,6 +532,18 @@ Two real candidate sources, both standing-posture-matched:
    station reading represents — but not something the paper states
    outright either).
 
+   **Made overridable (2026-08-11, same day).** Since `Z_ref=2.64m` is
+   an approximation, not a settled fact, added `params.wind_z_ref_m` and
+   `solar_gain.wind_uave_ratio(z_ref_m)` so a caller who knows their
+   wind data's actual reference-height convention (e.g. a provider that
+   documents a real gradient height, or a pedestrian-level sensor) can
+   supply it directly instead of inheriting this project's best-guess
+   default. Third-party/default callers still get the flagged
+   approximation; nothing changes for existing callers who don't pass
+   it. Verified `wind_uave_ratio(10.0)=0.4956` exactly matches the
+   figure independently computed earlier in this same investigation
+   (the "if Z_ref were 10m" sanity check) — good cross-validation.
+
    **Verification saga worth remembering for next time an AI research
    tool is used for a literature question like this:** three different
    tools/approaches (direct paywall-bypass queries, Gemini, LeapSpace)
