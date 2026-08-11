@@ -203,16 +203,15 @@ temperature rising up to ~40°C above ambient outdoor temperature under
 direct sun with closed windows. Specific primary study/report titles
 not fully confirmed beyond secondary reporting found via web search.
 
-## Body-radiation-exposure modeling (open task, not yet implemented)
+## Body-radiation-exposure modeling (RESOLVED 2026-08-10 — see HANDOFF.md task #1)
 
 **ASHRAE Standard 55, Appendix C** ("Procedure for Calculating Comfort
 Impact of Solar Gain on Occupants") — source of the projected area
-factor (`f_p`) methodology, identified as the correct path for deriving
-this project's currently-unvalidated `k_direct`/`k_diffuse` constants.
-Primary standard text is paywalled; not directly accessed. Referenced
-via Wikipedia's ASHRAE 55 summary and via academic papers citing/using
-the `f_p` methodology (see below). **Not yet implemented in this
-project** — see `HANDOFF.md`.
+factor (`f_p`) methodology, **implemented 2026-08-10** in
+`solar_gain.lua`, replacing the old guessed `k_direct`/`k_diffuse`
+constants. Primary standard text is paywalled; not directly accessed.
+Referenced via Wikipedia's ASHRAE 55 summary and via academic papers
+citing/using the `f_p` methodology (see below).
 
 **Kubaha, K., Fiala, D., Toftum, J., and Taki, A. H. (2004).** "Human
 projected area factors for detailed direct and diffuse solar radiation
@@ -227,11 +226,14 @@ analysis." *International Journal of Biometeorology*, 49(2), 113–129.
   ASHRAE/pythermalcomfort path instead. Primary text accessed only via
   abstract/excerpt found through web search, not read in full.
 
-**`pythermalcomfort`** (open-source Python package) — identified as
-implementing ASHRAE 55's SolarCal/PMV/SET methodology, including `f_p`,
-in accessible open-source code. Not yet inspected or used in this
-project; identified as the recommended concrete next step in
-`HANDOFF.md` for implementing the `f_p`-based solar correction properly.
+**`pythermalcomfort`** (open-source Python package, MIT-licensed,
+`github.com/CenterForTheBuiltEnvironment/pythermalcomfort`) — implements
+ASHRAE 55's SolarCal/PMV/SET methodology, including `f_p`, in accessible
+open-source code. **Used twice in this project**: as the source for
+`solar_gain.lua`'s `f_p` table (2026-08-10) and for
+`solar_gain.clothing_surface_temp_c`'s Fanger/ISO 7730 iteration
+(2026-08-11, fetched directly via `curl`/GitHub's raw-content API — see
+the operative-temperature-weighting section above).
 
 **Oke, T. R. (1981).** "Canyon geometry and the nocturnal urban heat
 island: comparison of scale model and field observations." *Journal of
