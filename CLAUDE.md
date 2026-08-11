@@ -257,9 +257,16 @@ ASHRAE 55 SolarCal `f_p` derivation, see `solar_gain.lua`. The
 wind-speed→operative-temperature weighting was a 3-bin table capped at
 1.0 m/s until 2026-08-11 — replaced by a real continuous formula,
 `A = h_c/(h_c+h_r)` (ASHRAE Fundamentals Ch.9 Eq.8); `h_c` is now a
-real, wide-range-validated source (Abouelhamd et al. 2024, 0.71–14.23
-m/s) with one inferred-not-quoted assumption (10m reference height —
-see `handoff/citations.md`); `h_r` is still the ASHRAE indoor-calibrated
+real, wide-range-validated source (Abouelhamd et al. 2024, `h_c=10.25·
+U_AVE^0.73`, 0.71–14.23 m/s). `wind_ms` is treated as the paper's `U_ref`
+and converted to `U_AVE` via `U_AVE=0.71·wind_ms` (equivalent to
+`h_c≈7.98·wind_ms^0.73`) — this ratio comes from `Z_ref≈2.64m`,
+back-solved 2026-08-11 from the paper's own worked example after
+directly reading the primary-source PDF confirmed `Z_ref` has no stated
+numeric value anywhere in the paper (see `handoff/citations.md` for the
+full verification chain, including several real-citation-wrong-paper
+mixups from AI research tools along the way — resolved only by reading
+the actual PDF). `h_r` is still the ASHRAE indoor-calibrated
 constant, explicitly out-of-range for this project's hot outdoor cases
 — the real fix needs a clothed-surface-temperature this project can't
 currently supply (see `handoff/HANDOFF.md` task #1 follow-up for the

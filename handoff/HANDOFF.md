@@ -504,6 +504,58 @@ Two real candidate sources, both standing-posture-matched:
    single-person (not crowd) match — that reasoning
    still holds regardless of this `Z_ref` question.
 
+   **RESOLVED and IMPLEMENTED (2026-08-11).** Got the actual primary-source
+   PDF (`Abouelhamd, Kuga & Ito 2024`, verified via `pdfinfo`/`pdftotext`
+   directly against the real title/DOI, not an AI summary) and read
+   Eq. 3 and its surrounding text directly. Confirmed definitively:
+   `Z_ref` genuinely has no numeric value anywhere in the paper (no
+   nomenclature list, no "Z_ref = X" statement) — this was a real gap in
+   the published methodology, not a search failure. The paper also
+   confirms `h_c = 10.25·U_AVE^0.73` uses `U_AVE` (body-averaged,
+   ground-1.8m) as its actual input — a fact this project's code was
+   getting wrong independent of the `Z_ref` question: `wind_ms` (a 10m
+   reading) was being plugged in directly as if it already were `U_AVE`,
+   with no conversion step at all, even though `U_AVE` is necessarily
+   smaller than a 10m reading (the profile increases with height).
+   Back-solved `Z_ref` from the paper's own real worked example
+   (`U_ref=1.0 → U_AVE=0.71`, confirmed to exactly match the paper's own
+   stated minimum of its 20-value test range, ruling out transcription
+   error): `Z_ref≈2.64m`, giving `U_AVE/U_ref=0.71` at that height.
+   **Implemented in `solar_correction_c`:** `wind_ms` is now treated as
+   `U_ref`, converted via `U_AVE = 0.71*wind_ms`, then
+   `h_c = 10.25·U_AVE^0.73` — equivalent to `h_c ≈ 7.98·wind_ms^0.73`
+   instead of the previous `10.25·wind_ms^0.73` (~22% lower `h_c` at any
+   given wind speed). Honest caveats, kept in the code comment: rests on
+   a single worked-example data point (not multiple cross-validated
+   pairs), and assumes `wind_ms≈U_ref` (reasonable — `U_ref` is clearly
+   a reference/inlet velocity above body height, matching what a 10m
+   station reading represents — but not something the paper states
+   outright either).
+
+   **Verification saga worth remembering for next time an AI research
+   tool is used for a literature question like this:** three different
+   tools/approaches (direct paywall-bypass queries, Gemini, LeapSpace)
+   all failed to answer the `Z_ref` question directly — two honestly
+   (said "not found"), one by fabricating a wrong-paper citation with
+   real-looking bibliographic detail (Okaze/*Physics of Fluids*, actually
+   a Zhang/Ooka/Kikumoto SPOD paper), and LeapSpace independently
+   misattributed real quotes from wrong papers twice (a non-isothermal
+   inflow-profile paper by Chen 2024; a double-skin-façade paper by
+   Škvorc & Kozmar 2023) despite appearing to have genuine institutional
+   full-text access some of the time. A broader-corpus "propose a
+   derivation" pass from LeapSpace also surfaced a real, well-supported
+   core verdict (reject a flat 10m default, use a case-specific height)
+   alongside a weakly-hedged specific-number suggestion (`24m`) that
+   turned out to be attached to two different real papers across two
+   separate responses — internally inconsistent, correctly not trusted.
+   **What actually resolved this was reading the real PDF directly** —
+   every AI-tool attempt either failed honestly or produced a real
+   citation pointing at the wrong content. Worth remembering as a
+   pattern, not just a one-off: for a specific, checkable, primary-source
+   fact, going straight to the actual document (once locatable) beat
+   every intermediary tried, including tools with claimed literature
+   access.
+
 **`h_r` (radiative coefficient) — NOT implemented, stopped at a real
 data ceiling, not a literature ceiling.** ASHRAE's stock constant
 (`4.71 W/m²K`) is only valid for "typical indoor temperatures"; this

@@ -189,17 +189,25 @@ function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, sh
   })
 
   -- h_c: Abouelhamd, Kuga & Ito (2024) single-standing-person outdoor
-  -- CFD formula, validated 0.71-14.23 m/s (assumes wind_ms is the
-  -- formula's Z_ref -- Z_ref isn't stated in the source. Two independent
-  -- follow-ups both point below 10m (AIJ's own gradient-height
-  -- convention for this exponent; a back-solved ~2.65m from the paper's
-  -- own worked example) without resolving to a trustworthy replacement
-  -- -- treat this 10m as more likely wrong than right, not just
-  -- unconfirmed, see citations.md). h_r: ASHRAE's stock indoor-calibrated constant,
-  -- used as-is and flagged -- the real temperature-dependent form needs
-  -- a clothed-surface-temperature this project can't currently supply
+  -- CFD formula, h_c = 10.25*U_AVE^0.73, validated on U_AVE 0.71-14.23
+  -- m/s. U_AVE is a body-averaged velocity (ground-1.8m), NOT the same
+  -- quantity as wind_ms (a 10m meteorological reading) -- wind_ms is
+  -- much closer to the paper's own U_ref (a reference-height velocity),
+  -- so it needs converting via the paper's own power-law profile,
+  -- U_AVE = U_ref/(1+0.27)*(1.8/Z_ref)^0.27, before use. Z_ref is never
+  -- stated in the paper (confirmed 2026-08-11 by reading the actual
+  -- primary text directly, not an AI summary); back-solved instead from
+  -- the paper's own worked example (U_ref=1.0 -> U_AVE=0.71) to
+  -- Z_ref=2.64m -- real, primary-source-derived, but resting on a
+  -- single data point (see handoff/citations.md for the full multi-tool
+  -- verification history behind this number, including several
+  -- real-citation-wrong-paper mixups from AI research tools along the
+  -- way). h_r: ASHRAE's stock indoor-calibrated constant, used as-is
+  -- and flagged -- the real temperature-dependent form needs a
+  -- clothed-surface-temperature this project can't currently supply
   -- without a physiological submodel it deliberately doesn't have.
-  local h_c = 10.25 * wind_ms ^ 0.73
+  local U_AVE = 0.71 * wind_ms -- U_AVE/U_ref ratio at Z_ref=2.64m; wind_ms treated as U_ref
+  local h_c = 10.25 * U_AVE ^ 0.73
   local h_r = 4.71
   local A = h_c / (h_c + h_r)
 

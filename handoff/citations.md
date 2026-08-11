@@ -334,10 +334,31 @@ Environment*, 265, 111983. doi:10.1016/j.buildenv.2024.111983.
   **Net effect: two independent lines of evidence (the AIJ gradient-height
   convention, and this back-solved estimate) both suggest `Z_ref` is
   well below 10m if it isn't ~10m at all — but neither produces a
-  trustworthy replacement value.** Still implemented as `Z_ref=10m` in
-  `therefeel.lua` — not swapping in an unverified new number for an old
-  one — but the confidence should now read as "more likely wrong than
-  right," not merely "unresolved."
+  trustworthy replacement value.**
+
+  **RESOLVED (2026-08-11), by reading the actual primary-source PDF
+  directly.** Obtained the real paper (verified via `pdfinfo`: title
+  "Convective heat transfer and drag coefficients of human body in
+  multiple crowd densities and configurations in semi-outdoor scenarios,"
+  Building and Environment 265 (2024) 111983, matching the target DOI
+  exactly — not an AI intermediary's summary). `pdftotext`-extracted the
+  real text around Eq. 3: `Z_ref` is stated only symbolically
+  (`u=U_ref·(y/Z_ref)^0.27`), never assigned a numeric value anywhere in
+  the paper — confirmed absent, not just unfound. The real text also
+  confirms `h_c=10.25·U_AVE^0.73` takes `U_AVE` (body-averaged,
+  ground-1.8m) as its input, not `U_ref` — a second, independent gap
+  this project's code had, since `wind_ms` was being used directly as
+  `U_AVE` with no conversion. Real worked example found in the primary
+  text: `U_ref=1.0 m/s → U_AVE=0.71 m/s` (confirmed to exactly match the
+  paper's own stated minimum of its 20-value tested velocity range,
+  0.71-14.23 m/s, ruling out a transcription error). Back-solving the
+  paper's own integration formula for `Z_ref` from this pair gives
+  `Z_ref≈2.64m`. **Implemented**: `wind_ms` treated as `U_ref`,
+  converted via `U_AVE=0.71·wind_ms` before the `h_c` formula —
+  equivalent to `h_c≈7.98·wind_ms^0.73`, not the previous
+  `10.25·wind_ms^0.73`. See `HANDOFF.md`'s "RESOLVED and IMPLEMENTED"
+  entry for the full verification chain and its caveats (rests on one
+  worked-example data point; assumes `wind_ms≈U_ref`).
 
 **Mairiaux, P., Malchaire, J., and Candas, V. (1987).** "Prediction of
 mean skin temperature in warm environments." *European Journal of
