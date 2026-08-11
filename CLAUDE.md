@@ -102,22 +102,25 @@ separate sync step.
 4. **direct_indoors** — heat index fed by a lagged room temperature from a
    first-order RC thermal model (`M.sol_air_temp_c` → `M.lagged_room_temp_c`)
    over a 12h `{ambient_c, irradiance_wm2}` history; `worst_case_sealed_room`
-   disables infiltration. `params.use_wall_fd = true` swaps in `wall_fd.lua`'s
-   multi-layer finite-difference wall model instead (real Stephenson 1957
-   matrix-method physics, opt-in, always warns via `WALLFD_USED` — see live
-   task #2 for the modest ~6-7% decrement-factor calibration gap (vs.
-   CIBSE's real reference construction) and `wall_fd_*` params for tuning).
-   The two models can diverge substantially in the `worst_case_sealed_room=true`
-   case specifically (10-20°C+ apart across two real-data tests, including
-   this project's own cited Hamamatsu reference event) — always check
-   `WALLFD_USED`/`WALLFD_WORSTCASE_DIVERGENCE` if this path matters to a
-   caller. **Documented lean (2026-08-11): prefer wall_fd's number when
-   the two disagree here** — its decrement-factor physics is checked
-   against a real CIBSE reference (~6-7% off); the lumped model's
-   worst-case behavior rests on an already-flagged guessed constant
-   (`wall_time_constant_hours`) with no amplitude-damping mechanism at
-   all, which is the root cause of the divergence. A lean, not a forced
-   default — `use_wall_fd` stays opt-in.
+   disables infiltration. `wall_fd.lua`'s multi-layer finite-difference wall
+   model (real Stephenson 1957 matrix-method physics, ~6-7% decrement-factor
+   gap vs. CIBSE's real reference construction) is available via
+   `params.use_wall_fd` — **DEFAULT CHANGED 2026-08-11: `use_wall_fd`
+   defaults to `true` when `worst_case_sealed_room=true`, `false` otherwise**
+   (pass `use_wall_fd=false` explicitly to opt back into the lumped model in
+   the sealed-room case). Non-worst-case `direct_indoors` is unchanged — the
+   two models agree closely there, so it still defaults to the lumped model.
+   This flip follows a documented lean (`handoff/HANDOFF.md` task #2):
+   wall_fd's decrement-factor physics is checked against a real CIBSE
+   reference; the lumped model's worst-case behavior rests on an
+   already-flagged guessed constant (`wall_time_constant_hours`) with no
+   amplitude-damping mechanism at all — the root cause of the two models'
+   divergence there (10-20°C+ apart across two real-data tests, including
+   this project's own cited Hamamatsu reference event). Always emits
+   `WALLFD_USED` (worded differently depending on whether wall_fd ran via
+   the new default or an explicit request) and, when applicable,
+   `WALLFD_WORSTCASE_DIVERGENCE` — check both if this path matters to a
+   caller. See `wall_fd_*` params for tuning.
 5. **glasshouse** (`glasshouse.lua`) — sealed (ACH infiltration) or vented
    (stack-effect buoyancy) ASHRAE SHGC equilibrium, with a 60°C hazard threshold
    beyond which no feels-like value is returned by default (`params.forceEmitC =

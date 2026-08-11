@@ -1000,13 +1000,27 @@ external reference and close; the lumped model's `worst_case_sealed_room`
 behavior rests on an already-flagged guessed constant
 (`wall_time_constant_hours`, 7-27h uncertainty range) with no
 amplitude-damping mechanism at all, which is precisely the structural
-gap root-caused above. This is a documented lean for this codebase to
-carry forward, not a code change — `use_wall_fd` stays opt-in, the
-lumped model stays the default, and this doesn't mean the lumped model
-is "wrong" generally (the two agree closely outside the sealed-room
-case). It means: **when a caller specifically needs
-`worst_case_sealed_room` and the two models disagree, prefer wall_fd's
-number.**
+gap root-caused above. This doesn't mean the lumped model is "wrong"
+generally (the two agree closely outside the sealed-room case) — it
+means: **when a caller specifically needs `worst_case_sealed_room` and
+the two models disagree, prefer wall_fd's number.**
+
+**PROMOTED FROM LEAN TO DEFAULT (2026-08-11, same day, user-confirmed).**
+`use_wall_fd` now defaults to `true` when `worst_case_sealed_room=true`
+and the caller doesn't explicitly set it (still `false` — the lumped
+model — otherwise; `use_wall_fd=false` still opts back into the lumped
+model even in the sealed-room case). This is a real, live default-output
+change for that specific combination — flagged clearly since it's an
+exception to this project's usual "opt-in only, existing callers see
+zero behavior change" pattern for every other model addition
+(`windchill`, `derive_indoor_rh`, and `wall_fd.lua`'s own initial wiring
+earlier today). The justification: `worst_case_sealed_room` is
+specifically the one scenario with real, evidenced, checked reasoning to
+prefer wall_fd (see above) — not a general "wall_fd is better" claim.
+`WALLFD_USED`'s warning text now distinguishes "defaulted, not explicitly
+requested" from "explicitly requested" so a caller relying on the old
+lumped-by-default sealed-room behavior can tell why their output
+changed and how to opt back out.
 
 ---
 

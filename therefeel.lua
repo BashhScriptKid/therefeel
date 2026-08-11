@@ -546,8 +546,21 @@ local wall_fd = require("wall_fd")
                                                -- caller. worst_case_sealed_room and
                                                -- custom_alpha/custom_infiltration_tau_hours
                                                -- still apply (same meaning as the lumped
-                                               -- model). Defaults to false (lumped model) --
-                                               -- existing callers see zero behavior change.
+                                               -- model).
+                                               --
+                                               -- DEFAULT (2026-08-11): if omitted, resolves
+                                               -- to true when worst_case_sealed_room=true,
+                                               -- false otherwise -- the lumped model has no
+                                               -- amplitude-damping mechanism at all in the
+                                               -- sealed-room case (see handoff/HANDOFF.md
+                                               -- task #2's documented lean), so wall_fd is
+                                               -- now the better-supported default there.
+                                               -- Non-worst-case direct_indoors is unchanged
+                                               -- (still defaults to the lumped model -- the
+                                               -- two agree closely outside the sealed-room
+                                               -- case). Pass use_wall_fd=false explicitly to
+                                               -- opt back into the lumped model even when
+                                               -- worst_case_sealed_room=true.
     wall_fd_n_layers        = <int, optional> -- use_wall_fd only: spatial resolution.
                                                -- Defaults to 16 here (not wall_fd.lua's own
                                                -- module default of 8) -- coarser resolution
@@ -860,8 +873,22 @@ function M.compute(params)
             .. "(clear-sky assumed); expect variance up to 15C; pass cloud_cover_percent to narrow, or real history if available")
         end
       end
+      -- Default resolution (2026-08-11): wall_fd's decrement-factor physics
+      -- is now verified to ~6-7% against a real CIBSE reference, while the
+      -- lumped model's worst_case_sealed_room behavior has no amplitude-
+      -- damping mechanism at all and rests on an already-flagged guessed
+      -- constant (wall_time_constant_hours) -- see handoff/HANDOFF.md task
+      -- #2's documented lean. So worst_case_sealed_room defaults to wall_fd
+      -- now unless the caller explicitly opts out (use_wall_fd=false).
+      -- Non-worst-case direct_indoors is untouched -- the two models agree
+      -- closely there, so there's no evidenced reason to switch it.
+      local use_wall_fd = params.use_wall_fd
+      if use_wall_fd == nil then
+        use_wall_fd = (params.worst_case_sealed_room == true)
+      end
+
       local T_room
-      if params.use_wall_fd then
+      if use_wall_fd then
         T_room = wall_fd.simulate_room_temp_c(history, {
           n_layers = params.wall_fd_n_layers or 16, -- coarser than wall_fd.lua's own
                                                       -- default (8); see WALLFD param doc
@@ -874,9 +901,16 @@ function M.compute(params)
           infiltration_time_constant_hours = params.custom_infiltration_tau_hours,
           worst_case = params.worst_case_sealed_room,
         })
-        table.insert(warnings, "WALLFD_USED: room temperature computed via the multi-layer "
-          .. "finite-difference wall model instead of the lumped single-node model; known "
-          .. "~6-7% decrement-factor gap vs. its CIBSE reference target")
+        if params.use_wall_fd == nil then
+          table.insert(warnings, "WALLFD_USED: worst_case_sealed_room defaults to the multi-layer "
+            .. "finite-difference wall model now (not explicitly requested) -- pass "
+            .. "use_wall_fd=false to opt back into the lumped single-node model; known ~6-7% "
+            .. "decrement-factor gap vs. its CIBSE reference target")
+        else
+          table.insert(warnings, "WALLFD_USED: room temperature computed via the multi-layer "
+            .. "finite-difference wall model instead of the lumped single-node model; known "
+            .. "~6-7% decrement-factor gap vs. its CIBSE reference target")
+        end
         if params.custom_tau_hours then
           table.insert(warnings, "WALLFD_CUSTOMTAU_IGNORED: custom_tau_hours is a lumped-model-only "
             .. "concept; wall_fd uses real thickness/material/n_layers instead -- use "
