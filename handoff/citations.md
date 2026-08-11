@@ -246,9 +246,11 @@ Climatology*, 1(3), 237–254.
   (SVF ~0.45 at H/W=1, ~0.24 at H/W=2, ~0.16 at H/W=3 for real dense
   urban canyon geometries) that the project's `shaded` state doesn't
   cover, since `shaded` is a binary gate on the direct beam only while
-  `f_svv` affects diffuse/reflected exposure independently. Not yet
-  wired into `therefeel.lua`'s `compute()` params — the helper exists
-  in `solar_gain.lua`, a caller has to invoke it directly for now.
+  `f_svv` affects diffuse/reflected exposure independently. **Wired into
+  `therefeel.lua`'s `compute()` (2026-08-11)** via `params.solar_svv`
+  (direct override) or `params.building_height_m`/`params.street_width_m`
+  (derived through this function) — see `CLAUDE.md`'s CLI contract
+  section for the `SOLARGAIN_SVV_*` warning codes.
 
 ## Operative-temperature wind weighting (h_c resolved, h_r blocked — see HANDOFF.md)
 

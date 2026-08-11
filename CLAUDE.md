@@ -188,10 +188,15 @@ switch on it instead of matching prose:
   `WINDCHILL_NOOP`, `WINDCHILL_WRONG_LOCATION`)
 - `RHDERIVE_*` — `derive_indoor_rh` outcomes (`RHDERIVE_APPLIED`,
   `RHDERIVE_WRONG_STATE`)
-- `SOLARGAIN_*` — `solar_asw`/`solar_posture` wrong-location warnings
-  (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`) — both are
-  outdoor-only (feed the SolarCal solar correction), ignored on
-  indoor/glasshouse calls
+- `SOLARGAIN_*` — `solar_asw`/`solar_posture`/`solar_svv`/
+  `building_height_m`/`street_width_m` wrong-location warnings
+  (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`,
+  `SOLARGAIN_SVV_IGNORED`) — all outdoor-only (feed the SolarCal solar
+  correction), ignored on indoor/glasshouse calls; plus
+  `SOLARGAIN_SVV_OVERRIDE` (fires when both `solar_svv` and
+  `building_height_m`/`street_width_m` are given — `solar_svv` wins,
+  geometry ignored, not a wrong-state warning like the others in this
+  group)
 - `WALLFD_*` — `use_wall_fd` and its `wall_fd_*` tuning knobs
   (`WALLFD_WRONG_STATE_IGNORED` — same wrong-state pattern as `WALLLAG_*`)
   plus `WALLFD_USED` (always fires when `use_wall_fd=true` — not a

@@ -154,7 +154,7 @@ local solar_gain = require("solar_gain")
 
 --[[
   solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg,
-                      shaded, solar_asw, solar_posture)
+                      shaded, solar_asw, solar_posture, solar_svv)
 
   Real ASHRAE 55 Appendix C SolarCal methodology (solar_gain.lua), not a
   guessed direct/diffuse weighting -- see handoff/HANDOFF.md task #1 for
@@ -173,6 +173,9 @@ local solar_gain = require("solar_gain")
     can no longer receive more direct-beam contribution than unshaded).
   solar_asw, solar_posture: optional, see M.compute's docstring. Default
     to ASHRAE's own stated defaults (0.7, "standing") if nil.
+  solar_svv: optional, see M.compute's docstring. Sky view factor for the
+    diffuse/reflected terms (Oke 1981 canyon geometry, or a direct value);
+    defaults to 1.0 (fully open sky) if nil -- existing callers unaffected.
 
   SHARP (solar horizontal angle relative to body facing direction) is
   fixed at 0 (worst-case: always facing the sun) rather than exposed as a
@@ -191,11 +194,12 @@ local solar_gain = require("solar_gain")
   h_r sourcing (handoff/citations.md has the full derivation; both h_c
   and h_r are now real formulas, resolved 2026-08-11).
 ]]
-function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
+function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv)
   local include_direct = not shaded
   local dmrt = solar_gain.delta_mrt(altitude_deg, 0.0, direct_wm2, diffuse_wm2, include_direct, {
     asw = solar_asw,
     posture = solar_posture,
+    f_svv = solar_svv,
   })
   local t_r = temp_c + dmrt
 
@@ -236,9 +240,9 @@ function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude
   return (1.0 - A) * dmrt
 end
 
-function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture)
+function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv)
   local base, region = M.heat_index_c(temp_c, rh)
-  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
+  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv)
   return base + solar, region
 end
 
@@ -518,6 +522,25 @@ local wall_fd = require("wall_fd")
                                                -- "standing" if omitted. "supine" is not
                                                -- supported (not a relevant posture for
                                                -- this project's outdoor states).
+    solar_svv       = <0-1, optional>         -- outdoor only: sky view factor (fraction
+                                               -- of sky vault visible -- 1.0 = fully open,
+                                               -- lower = obstructed by surrounding
+                                               -- buildings). Feeds delta_mrt's f_svv,
+                                               -- reducing the diffuse/reflected solar term
+                                               -- independently of `shaded` (which only
+                                               -- gates the direct beam). Falls back to 1.0
+                                               -- (open sky) if omitted -- existing callers
+                                               -- see zero behavior change. If both this AND
+                                               -- building_height_m/street_width_m are given,
+                                               -- this explicit value wins (warns
+                                               -- SOLARGAIN_SVV_OVERRIDE).
+    building_height_m,
+    street_width_m  = <m, m, optional>        -- outdoor only, ALTERNATIVE to solar_svv:
+                                               -- real canyon geometry, converted to f_svv
+                                               -- via solar_gain.sky_view_factor (Oke 1981)
+                                               -- -- e.g. 20/15 (dense urban) gives f_svv
+                                               -- around 0.3. Both required together if
+                                               -- used; ignored if solar_svv is also given.
     history         = { ... }                 -- required only for indoor + shaded=false
                                                -- (direct_indoors); see lagged_room_temp_c.
                                                -- PREFERRED over hi_temp_c/lo_temp_c below --
@@ -832,6 +855,12 @@ function M.compute(params)
       "solar_asw only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
     warn_if_present("solar_posture", "SOLARGAIN_POSTURE_IGNORED",
       "solar_posture only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
+    warn_if_present("solar_svv", "SOLARGAIN_SVV_IGNORED",
+      "solar_svv only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
+    warn_if_present("building_height_m", "SOLARGAIN_SVV_IGNORED",
+      "building_height_m only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
+    warn_if_present("street_width_m", "SOLARGAIN_SVV_IGNORED",
+      "street_width_m only applies to location=outdoor (feeds the SolarCal solar correction); ignored here")
   end
 
   local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
@@ -839,6 +868,16 @@ function M.compute(params)
   local feels_like_c, region
 
   if params.location == "outdoor" then
+    -- solar_svv (direct) vs. building_height_m/street_width_m (derived via
+    -- Oke 1981 sky_view_factor) -- both feed the same f_svv slot in
+    -- solar_correction_c. Explicit solar_svv wins if both given.
+    local svv = params.solar_svv
+    if svv == nil and params.building_height_m ~= nil and params.street_width_m ~= nil then
+      svv = solar_gain.sky_view_factor(params.building_height_m, params.street_width_m)
+    elseif svv ~= nil and (params.building_height_m ~= nil or params.street_width_m ~= nil) then
+      table.insert(warnings, "SOLARGAIN_SVV_OVERRIDE: solar_svv and building_height_m/street_width_m "
+        .. "both given; using solar_svv directly, geometry ignored")
+    end
     assert(type(params.wind_ms) == "number", "outdoor requires numeric wind_ms")
     assert(type(params.direct_wm2) == "number", "outdoor requires numeric direct_wm2")
     assert(type(params.diffuse_wm2) == "number", "outdoor requires numeric diffuse_wm2")
@@ -857,7 +896,7 @@ function M.compute(params)
       if applicable then
         local base = M.wind_chill_c(params.temp_c, params.wind_ms)
         local solar = M.solar_correction_c(params.temp_c, params.direct_wm2, params.diffuse_wm2,
-          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture)
+          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv)
         feels_like_c = base + solar
         region = nil -- wind chill doesn't come from the heat-index solver, no region applies
         table.insert(warnings, string.format(
@@ -871,11 +910,11 @@ function M.compute(params)
         table.insert(warnings, "WINDCHILL_NOOP: outside NWS formula's validity range (" .. reason
           .. "); computed via heat index instead")
         feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture)
+          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv)
       end
     else
       feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture)
+        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv)
     end
 
   else -- indoor
