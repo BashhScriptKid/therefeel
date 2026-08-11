@@ -24,7 +24,7 @@ no Lua needed at runtime). Requires `liblua5.4-dev`.
 ```bash
 # the live target — builds ./therefeel_ipc straight from the modular source
 lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
-  solar_position.lua solar_gain.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+  solar_position.lua solar_gain.lua wall_fd.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
 
 # regenerates the (stale) legacy monolith from the multi-file modules
 ./build_monolith.sh
@@ -44,8 +44,10 @@ separate sync step.
 
 - **Source of truth modules:** `therefeel.lua` (state machine + outdoor/indoor
   models), `heatindex_extended.lua`, `glasshouse.lua`, `solar_position.lua`,
-  `solar_gain.lua` (ASHRAE 55 SolarCal `f_p`/ERF/ΔMRT, added 2026-08-10).
-- **`ipc_entry.lua` is the live CLI entry point**, built together with the five
+  `solar_gain.lua` (ASHRAE 55 SolarCal `f_p`/ERF/ΔMRT, added 2026-08-10),
+  `wall_fd.lua` (opt-in multi-layer finite-difference wall model, wired into
+  `direct_indoors` via `use_wall_fd` — added 2026-08-11).
+- **`ipc_entry.lua` is the live CLI entry point**, built together with the six
   modules above (see Build) into the `therefeel_ipc` binary. It is a normal
   `require()`-based module now, not a concatenation — there is nothing to
   hand-resync.
@@ -56,7 +58,11 @@ separate sync step.
   `build_monolith.sh`'s header-stripping currently breaks on
   `solar_position.lua`'s multi-line comment block — regenerating this file is
   known broken; do not rely on it without fixing that first.
-- **`wall_fd.lua` is standalone and not integrated** anywhere — see live task #2.
+- **`wall_fd.lua` is wired into `direct_indoors` as an opt-in alternative**
+  (`use_wall_fd=true`) alongside the default lumped model — not a
+  replacement, existing callers see zero behavior change. See live task #2
+  and the "Live open tasks" section below for what's still unresolved
+  (a known ~12-14% decrement-factor gap) and why it shipped opt-in anyway.
 - `glasshouse_test*.lua`, `real_data_test*.lua`, `real_indoor_now.lua`, `demo.lua`
   are ad-hoc scratch scripts (worked examples), **not a test suite**. Run them
   with `lua5.4 <file>`; there is no CI, no test runner, no linter configured.
@@ -94,7 +100,14 @@ separate sync step.
 4. **direct_indoors** — heat index fed by a lagged room temperature from a
    first-order RC thermal model (`M.sol_air_temp_c` → `M.lagged_room_temp_c`)
    over a 12h `{ambient_c, irradiance_wm2}` history; `worst_case_sealed_room`
-   disables infiltration.
+   disables infiltration. `params.use_wall_fd = true` swaps in `wall_fd.lua`'s
+   multi-layer finite-difference wall model instead (real Stephenson 1957
+   matrix-method physics, opt-in, always warns via `WALLFD_USED` — see live
+   task #2 for the known ~12-14% decrement-factor calibration gap and
+   `wall_fd_*` params for tuning). The two models can diverge substantially
+   in the `worst_case_sealed_room=true` case specifically (~20°C apart in one
+   real-data test) — always check `WALLFD_USED` is present if this path
+   matters to a caller.
 5. **glasshouse** (`glasshouse.lua`) — sealed (ACH infiltration) or vented
    (stack-effect buoyancy) ASHRAE SHGC equilibrium, with a 60°C hazard threshold
    beyond which no feels-like value is returned by default (`params.forceEmitC =
@@ -166,6 +179,14 @@ switch on it instead of matching prose:
   (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`) — both are
   outdoor-only (feed the SolarCal solar correction), ignored on
   indoor/glasshouse calls
+- `WALLFD_*` — `use_wall_fd` and its `wall_fd_*` tuning knobs
+  (`WALLFD_WRONG_STATE_IGNORED` — same wrong-state pattern as `WALLLAG_*`)
+  plus `WALLFD_USED` (always fires when `use_wall_fd=true` — not a
+  misuse warning, a "you're on the less-mature alternate model, with a
+  known ~12-14% decrement-factor calibration gap" notice, same treatment
+  as `WALLLAG_SYNTHETIC_HISTORY_USED`) and `WALLFD_CUSTOMTAU_IGNORED`
+  (`custom_tau_hours` is a lumped-model-only concept, meaningless once
+  `use_wall_fd=true` swaps in real thickness/material/`n_layers`)
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying

@@ -444,6 +444,7 @@ end
 -- ============================================================
 
 local glasshouse = require("glasshouse")
+local wall_fd = require("wall_fd")
 
 --[[
   Top-level entry point.
@@ -531,6 +532,41 @@ local glasshouse = require("glasshouse")
                                                -- time constant, rather than guessing this
                                                -- directly. No effect if worst_case_sealed_room
                                                -- is true (infiltration is disabled entirely).
+    use_wall_fd             = true | false,   -- indoor + shaded=false only: use
+                                               -- wall_fd.lua's multi-layer finite-difference
+                                               -- wall model instead of the lumped single-node
+                                               -- model above (custom_tau_hours has no
+                                               -- meaning here -- ignored, see
+                                               -- WALLFD_CUSTOMTAU_IGNORED). Real physics
+                                               -- (Stephenson 1957 matrix method), but still
+                                               -- has a known ~12-14% decrement-factor gap
+                                               -- vs. its CIBSE reference target -- see
+                                               -- handoff/HANDOFF.md task #2. Always emits
+                                               -- WALLFD_USED so this is visible to the
+                                               -- caller. worst_case_sealed_room and
+                                               -- custom_alpha/custom_infiltration_tau_hours
+                                               -- still apply (same meaning as the lumped
+                                               -- model). Defaults to false (lumped model) --
+                                               -- existing callers see zero behavior change.
+    wall_fd_n_layers        = <int, optional> -- use_wall_fd only: spatial resolution.
+                                               -- Defaults to 16 here (not wall_fd.lua's own
+                                               -- module default of 8) -- coarser resolution
+                                               -- has real, measured discretization error
+                                               -- (8 layers overestimates decrement factor by
+                                               -- ~20% vs. the continuum limit; 16 roughly
+                                               -- halves that gap for roughly 2x the compute).
+    wall_fd_thickness_m,                      -- use_wall_fd only: wall thickness. Defaults
+                                               -- to wall_fd.lua's own default (0.23m) if
+                                               -- omitted.
+    wall_fd_concrete_fraction,
+    wall_fd_brick_fraction   = <0-1, optional> -- use_wall_fd only: material blend, same
+                                               -- meaning as blended_diffusivity's params.
+                                               -- Default 0.15/0.85 if omitted.
+    wall_fd_h_outside,
+    wall_fd_h_inside        = <W/m^2/K, optional> -- use_wall_fd only: surface film
+                                               -- coefficients. Default 20.0/8.0 if omitted
+                                               -- (same defaults as the lumped model's
+                                               -- surface_heat_transfer_h / indoor default).
     derive_indoor_rh        = true | false,   -- indoor+shaded=false, or glasshouse, only:
                                                -- when set, `rh` is treated as OUTDOOR
                                                -- relative humidity and indoor RH is
@@ -725,9 +761,18 @@ function M.compute(params)
       custom_infiltration_tau_hours = "WALLLAG_CUSTOMINFILTAU_IGNORED",
       hi_temp_c               = "WALLLAG_HILO_IGNORED",
       lo_temp_c               = "WALLLAG_HILO_IGNORED",
+      use_wall_fd             = "WALLFD_WRONG_STATE_IGNORED",
+      wall_fd_n_layers        = "WALLFD_WRONG_STATE_IGNORED",
+      wall_fd_thickness_m     = "WALLFD_WRONG_STATE_IGNORED",
+      wall_fd_concrete_fraction = "WALLFD_WRONG_STATE_IGNORED",
+      wall_fd_brick_fraction  = "WALLFD_WRONG_STATE_IGNORED",
+      wall_fd_h_outside       = "WALLFD_WRONG_STATE_IGNORED",
+      wall_fd_h_inside        = "WALLFD_WRONG_STATE_IGNORED",
     }
     for _, k in ipairs({"history", "worst_case_sealed_room", "custom_alpha", "custom_tau_hours",
-        "custom_infiltration_tau_hours", "hi_temp_c", "lo_temp_c"}) do
+        "custom_infiltration_tau_hours", "hi_temp_c", "lo_temp_c", "use_wall_fd", "wall_fd_n_layers",
+        "wall_fd_thickness_m", "wall_fd_concrete_fraction", "wall_fd_brick_fraction",
+        "wall_fd_h_outside", "wall_fd_h_inside"}) do
       warn_if_present(k, wall_lag_codes[k],
         k .. " is indoor-direct-only (location=indoor, shaded=false); ignored outside that state")
     end
@@ -815,7 +860,33 @@ function M.compute(params)
             .. "(clear-sky assumed); expect variance up to 15C; pass cloud_cover_percent to narrow, or real history if available")
         end
       end
-      local T_room = M.lagged_room_temp_c(history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
+      local T_room
+      if params.use_wall_fd then
+        T_room = wall_fd.simulate_room_temp_c(history, {
+          n_layers = params.wall_fd_n_layers or 16, -- coarser than wall_fd.lua's own
+                                                      -- default (8); see WALLFD param doc
+          thickness_m = params.wall_fd_thickness_m,
+          concrete_fraction = params.wall_fd_concrete_fraction,
+          brick_fraction = params.wall_fd_brick_fraction,
+          alpha = params.custom_alpha,
+          h_outside = params.wall_fd_h_outside,
+          h_inside = params.wall_fd_h_inside,
+          infiltration_time_constant_hours = params.custom_infiltration_tau_hours,
+          worst_case = params.worst_case_sealed_room,
+        })
+        table.insert(warnings, "WALLFD_USED: room temperature computed via the multi-layer "
+          .. "finite-difference wall model instead of the lumped single-node model; known "
+          .. "~12-14% decrement-factor gap vs. its CIBSE reference target -- see "
+          .. "handoff/HANDOFF.md task #2")
+        if params.custom_tau_hours then
+          table.insert(warnings, "WALLFD_CUSTOMTAU_IGNORED: custom_tau_hours is a lumped-model-only "
+            .. "concept; wall_fd uses real thickness/material/n_layers instead -- use "
+            .. "wall_fd_thickness_m / wall_fd_n_layers / wall_fd_concrete_fraction / "
+            .. "wall_fd_brick_fraction to tune the finite-difference model")
+        end
+      else
+        T_room = M.lagged_room_temp_c(history, params.worst_case_sealed_room, params.custom_alpha, params.custom_tau_hours, params.custom_infiltration_tau_hours)
+      end
       local effective_rh = params.rh
       if params.derive_indoor_rh then
         local T_outdoor_c = history[#history].ambient_c -- most recent reading

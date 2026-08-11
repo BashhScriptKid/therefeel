@@ -872,15 +872,38 @@ This also means item 3 below (wiring `wall_fd.lua` into `compute()`) is
 much closer to viable than previously stated — worth revisiting with the
 user rather than treating as blocked.
 
-3. **Revised**, given the correction above: wiring `wall_fd.lua` into
-   `therefeel.lua`'s `compute()` is no longer blocked on an
-   "unexplained 3x physics gap" — the remaining ~12-14% factor gap is
-   small enough to ship with an honest caveat, or to try closing further
-   (e.g. bumping default `n_layers` above 8 to shave off the
-   discretization-driven portion of the gap first). Still needs explicit
-   user sign-off before replacing/augmenting the existing lumped model —
-   same caution as always, just a much better starting position than
-   documented before this correction.
+3. **DONE (2026-08-11).** Wired into `therefeel.lua`'s `direct_indoors`
+   state as an opt-in alternative (`params.use_wall_fd = true`), not a
+   replacement — user explicitly chose the opt-in-flag pattern over full
+   replacement, consistent with how every other model addition in this
+   project has shipped (`windchill`, `derive_indoor_rh`, etc.). Existing
+   callers see zero behavior change. Defaults `n_layers=16` (not
+   `wall_fd.lua`'s own module default of 8) to shave off part of the
+   discretization-driven portion of the gap found above (8→0.574,
+   16≈0.53, continuum 0.479 for the default blend/thickness). New params:
+   `wall_fd_n_layers`, `wall_fd_thickness_m`, `wall_fd_concrete_fraction`,
+   `wall_fd_brick_fraction`, `wall_fd_h_outside`, `wall_fd_h_inside`; new
+   warnings `WALLFD_USED` (always fires, informational — see
+   `CLAUDE.md`), `WALLFD_CUSTOMTAU_IGNORED` (`custom_tau_hours` is a
+   lumped-model-only concept), `WALLFD_WRONG_STATE_IGNORED` (same
+   wrong-state pattern as `WALLLAG_*`). `custom_alpha` and
+   `custom_infiltration_tau_hours`/`worst_case_sealed_room` still apply
+   (same meaning in both models). Verified against real live Pekan data
+   (2026-08-11 00:00–11:00 UTC, real Open-Meteo `temperature_2m`/
+   `shortwave_radiation`) through both the direct `compute()` call and
+   the actual `ipc_entry.lua` CLI path — both give identical
+   `feels_like_c=38.264704`.
+   **Real, substantial divergence found and left undecided, not
+   silently papered over:** in the normal (non-worst-case) run, wall_fd
+   came out ~1.1°C hotter than the lumped model (37.18°C vs 38.26°C) —
+   modest, same direction as the earlier-documented "~3-5°C higher"
+   finding. But in `worst_case_sealed_room=true`, the two models diverge
+   dramatically: lumped gives 71.7°C, wall_fd gives 51.6°C — a ~20°C
+   gap on the same real data. Not yet root-caused (a legitimate next
+   investigation, not done as part of this wiring task) — flagged
+   in-code (`WALLFD_USED`'s warning text) and here so a caller relying
+   on the worst-case-sealed path with `use_wall_fd=true` knows the two
+   models genuinely disagree, not just by calibration noise.
 
 ---
 
