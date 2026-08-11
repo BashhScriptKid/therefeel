@@ -538,9 +538,9 @@ local wall_fd = require("wall_fd")
                                                -- model above (custom_tau_hours has no
                                                -- meaning here -- ignored, see
                                                -- WALLFD_CUSTOMTAU_IGNORED). Real physics
-                                               -- (Stephenson 1957 matrix method), but still
-                                               -- has a known ~12-14% decrement-factor gap
-                                               -- vs. its CIBSE reference target -- see
+                                               -- (Stephenson 1957 matrix method), with a
+                                               -- modest ~6-7% decrement-factor gap vs. its
+                                               -- real CIBSE reference construction -- see
                                                -- handoff/HANDOFF.md task #2. Always emits
                                                -- WALLFD_USED so this is visible to the
                                                -- caller. worst_case_sealed_room and
@@ -876,7 +876,7 @@ function M.compute(params)
         })
         table.insert(warnings, "WALLFD_USED: room temperature computed via the multi-layer "
           .. "finite-difference wall model instead of the lumped single-node model; known "
-          .. "~12-14% decrement-factor gap vs. its CIBSE reference target")
+          .. "~6-7% decrement-factor gap vs. its CIBSE reference target")
         if params.custom_tau_hours then
           table.insert(warnings, "WALLFD_CUSTOMTAU_IGNORED: custom_tau_hours is a lumped-model-only "
             .. "concept; wall_fd uses real thickness/material/n_layers instead -- use "

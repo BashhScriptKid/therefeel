@@ -62,7 +62,9 @@ separate sync step.
   (`use_wall_fd=true`) alongside the default lumped model — not a
   replacement, existing callers see zero behavior change. See live task #2
   and the "Live open tasks" section below for what's still unresolved
-  (a known ~12-14% decrement-factor gap) and why it shipped opt-in anyway.
+  (a modest ~6-7% decrement-factor gap vs. CIBSE's real reference
+  construction) and why it shipped opt-in anyway (the worst_case_sealed_room
+  divergence between the two models, not the decrement-factor gap itself).
 - `glasshouse_test*.lua`, `real_data_test*.lua`, `real_indoor_now.lua`, `demo.lua`
   are ad-hoc scratch scripts (worked examples), **not a test suite**. Run them
   with `lua5.4 <file>`; there is no CI, no test runner, no linter configured.
@@ -103,11 +105,13 @@ separate sync step.
    disables infiltration. `params.use_wall_fd = true` swaps in `wall_fd.lua`'s
    multi-layer finite-difference wall model instead (real Stephenson 1957
    matrix-method physics, opt-in, always warns via `WALLFD_USED` — see live
-   task #2 for the known ~12-14% decrement-factor calibration gap and
-   `wall_fd_*` params for tuning). The two models can diverge substantially
-   in the `worst_case_sealed_room=true` case specifically (~20°C apart in one
-   real-data test) — always check `WALLFD_USED` is present if this path
-   matters to a caller.
+   task #2 for the modest ~6-7% decrement-factor calibration gap (vs.
+   CIBSE's real reference construction) and `wall_fd_*` params for tuning).
+   The two models can diverge substantially in the `worst_case_sealed_room=true`
+   case specifically (10-20°C+ apart across two real-data tests, including
+   this project's own cited Hamamatsu reference event) — always check
+   `WALLFD_USED`/`WALLFD_WORSTCASE_DIVERGENCE` if this path matters to a
+   caller.
 5. **glasshouse** (`glasshouse.lua`) — sealed (ACH infiltration) or vented
    (stack-effect buoyancy) ASHRAE SHGC equilibrium, with a 60°C hazard threshold
    beyond which no feels-like value is returned by default (`params.forceEmitC =
@@ -183,7 +187,7 @@ switch on it instead of matching prose:
   (`WALLFD_WRONG_STATE_IGNORED` — same wrong-state pattern as `WALLLAG_*`)
   plus `WALLFD_USED` (always fires when `use_wall_fd=true` — not a
   misuse warning, a "you're on the less-mature alternate model, with a
-  known ~12-14% decrement-factor calibration gap" notice, same treatment
+  known ~6-7% decrement-factor calibration gap" notice, same treatment
   as `WALLLAG_SYNTHETIC_HISTORY_USED`), `WALLFD_CUSTOMTAU_IGNORED`
   (`custom_tau_hours` is a lumped-model-only concept, meaningless once
   `use_wall_fd=true` swaps in real thickness/material/`n_layers`), and
@@ -282,20 +286,28 @@ which physical mechanism applies:
    at 1.0 m/s), and the personalized-body-geometry scope question (DuBois
    reference body in `heatindex_extended.lua`) that was deliberately
    *not* taken on as part of this fix.
-2. **`wall_fd.lua`'s room/wall coupling: fixed.** The coupling itself is
-   fixed (two independent methods, cross-validated). What looked like a
-   "physically backwards layer profile" bug turned out to be real
-   decrement-delay physics, confirmed against a real CIBSE reference and
-   an exact closed-form analytical solution (Stephenson 1957). **A
-   subsequent "no homogeneous material can match CIBSE's decrement
-   factor" conclusion (from an earlier pass at this task) was itself
-   wrong, and retracted 2026-08-11** — traced to a missing square root
-   in a scratch reference calculation (never committed as code), not a
-   real physics limitation. Corrected: this project's actual wall
-   parameters give `f≈0.45-0.48` against CIBSE's `f=0.42` target — a
-   ~12-14% gap, not the ~3x previously believed. See
-   `handoff/HANDOFF.md` task #2's "MAJOR CORRECTION" entry for the full
-   derivation and what it changes. Still not wired into `therefeel.lua`
-   as a replacement for the lumped model — no longer blocked on an
-   unexplained physics gap, but still needs explicit sign-off before
-   shipping as a replacement.
+2. **`wall_fd.lua`'s room/wall coupling: fixed, and wired into
+   `therefeel.lua` as an opt-in alternative (2026-08-11).** The coupling
+   itself is fixed (two independent methods, cross-validated). What
+   looked like a "physically backwards layer profile" bug turned out to
+   be real decrement-delay physics, confirmed against a real CIBSE
+   reference and an exact closed-form analytical solution (Stephenson
+   1957). **A subsequent "no homogeneous material can match CIBSE's
+   decrement factor" conclusion (from an earlier pass at this task) was
+   itself wrong, and retracted 2026-08-11** — traced to a missing square
+   root in a scratch reference calculation (never committed as code),
+   not a real physics limitation. Corrected against the actual CIBSE
+   table entry (Table 3.54, "220mm solid brick, 13mm dense plaster":
+   `f=0.51, lag=6.2h` — not the `f=0.42, lag=7.4h` figure originally
+   cited from a secondary source, which likely conflated it with a
+   different, cavity-with-plasterboard construction): this project's
+   own parameters give `f≈0.48` — only ~6-7% off, not the ~3x previously
+   believed. See `handoff/HANDOFF.md` task #2's "MAJOR CORRECTION" and
+   "FURTHER CORRECTION" entries for the full derivation. Now wired in
+   via `params.use_wall_fd = true` on `direct_indoors`, opt-in only
+   (existing callers unaffected) — see the Architecture section above
+   for what shipping opt-in was actually protecting against (the
+   `worst_case_sealed_room` divergence between the two models, now
+   root-caused but still unresolved which one to trust more), not the
+   decrement-factor gap itself, which is now small enough not to have
+   been the blocker.

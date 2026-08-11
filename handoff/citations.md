@@ -341,6 +341,22 @@ accessed). Source of:
   `HANDOFF.md` task #2 — now retracted; see `HANDOFF.md`'s "MAJOR
   CORRECTION (2026-08-11)" entry for the corrected numbers and what they
   change.
+- **Table 3.54, entry 3(a), "220mm solid brick, 13mm dense plaster"** —
+  the actual real-construction reference table entry (not a secondary
+  summary): `U=2.14, Y=4.25, f=0.51, lag=6.2h`. This, not the earlier
+  `f=0.42, lag=7.4h` figure, is the correct comparison target for this
+  project's homogeneous-slab model — against it, this project's own
+  calculation is only ~6-7% off, not ~12-14%. The earlier wrong figure
+  most likely came from conflating this row with the very next one,
+  3(b) "220mm solid brick, 50mm airspace, 12mm plasterboard"
+  (`f=0.39, lag=7.1h`) — a structurally different, cavity-with-plasterboard
+  construction. See `HANDOFF.md`'s "FURTHER CORRECTION (2026-08-11)".
+- **Appendix 3.A7's admittance-calculation material table** — brick
+  entry (source code "D", DOE-2 Program, USA): `k=0.72, ρ=1920, c=840`.
+  Cross-checked against this project's own brick material
+  (`k=0.8, ρ=1900, c=840`, `wall_fd.lua`) — close enough (~11% on `k`,
+  ~1% on `ρ`, exact on `c`) that material-property choice isn't a
+  meaningful source of the (now much smaller) residual gap.
 
 ## Weather data source
 

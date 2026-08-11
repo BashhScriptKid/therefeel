@@ -868,6 +868,30 @@ previously believed.
 that it's a plausible target for real refinement (material property
 precision, CIBSE methodology details, or even just accepting it as
 close-enough) rather than a wall requiring "new physics" to explain.
+
+**FURTHER CORRECTION (2026-08-11, same day): the "~12-14%" figure above
+was itself compared against the wrong reference number.** `f=0.42,
+lag=7.4h` came from a secondary web summary, never the primary CIBSE
+table. Got full local PDF access and found the actual table (Table 3.54,
+entry 3a, "220mm solid brick, 13mm dense plaster" — the real construction
+this project's homogeneous-slab model is meant to approximate):
+`U=2.14, Y=4.25, f=0.51, lag=6.2h`. Against **this** correct number, this
+project's own calculation (`f=0.479, lag=6.62h` at `L=0.22m`) is only
+**~6% off on factor, ~7% off on lag** — not ~12-14%. The likely origin of
+the earlier wrong figure: Table 3.54's very next entry, 3(b), "220mm
+solid brick, 50mm airspace, 12mm plasterboard" (a cavity-with-plasterboard
+variant, structurally different from the plain solid wall this project
+models) gives `f=0.39, lag=7.1h` — much closer to the old cited number,
+suggesting the secondary source conflated the two constructions. Also
+cross-checked Appendix 3.A7's own admittance-calculation brick reference
+(`k=0.72, ρ=1920, c=840`, DOE-2 source) against this project's brick
+(`k=0.8, ρ=1900, c=840`) — close enough (~11% on `k`, exact on `c`,
+~1% on `ρ`) that material choice isn't a meaningful error source either.
+**Net: the decrement-factor gap this task originally set out to explain
+is now within normal modeling tolerance for a simplified homogeneous-slab
+approximation of a real, non-uniform brick wall — this task's core open
+question is essentially resolved, not just "smaller than believed."**
+
 This also means item 3 below (wiring `wall_fd.lua` into `compute()`) is
 much closer to viable than previously stated — worth revisiting with the
 user rather than treating as blocked.
