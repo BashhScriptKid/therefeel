@@ -233,6 +233,77 @@ in accessible open-source code. Not yet inspected or used in this
 project; identified as the recommended concrete next step in
 `HANDOFF.md` for implementing the `f_p`-based solar correction properly.
 
+## Operative-temperature wind weighting (h_c resolved, h_r blocked — see HANDOFF.md)
+
+**ASHRAE Handbook — Fundamentals, Chapter 9 ("Thermal Comfort").**
+Primary source, accessed via `handbook.ashrae.org` (not paywalled at the
+chapter-excerpt level reached). Source of:
+- Eq. 8: operative temperature `t_o = (t̄r·h_r + t_a·h_c)/(h_c+h_r)`,
+  i.e. `A = h_c/(h_c+h_r)` in this project's notation — real physical
+  derivation, not curve-fit, replacing the old 3-bin `A` table in
+  `solar_correction_c` (see `HANDOFF.md` task #1 follow-up).
+- Table 6: convective heat transfer coefficient `h_c` as a function of
+  air speed and posture (Seppänen et al. 1972 for the standing-person
+  row; Mitchell 1974 for the seated row, not used — posture mismatch).
+  **Not the `h_c` source actually implemented** — see Abouelhamd et al.
+  below, chosen instead for its wider validated wind range. Kept here
+  as the fallback/cross-check candidate.
+- Eq. 35 (simplified form): radiative heat transfer coefficient
+  `h_r = 4·ε·σ·(A_r/A_D)·T̄m³`, and the stock constant (`0.83
+  Btu/h·ft²·°F` ≈ 4.71 W/m²K) explicitly scoped by ASHRAE to "typical
+  indoor temperatures" — **used as-is, flagged out-of-range**, for this
+  project's hot outdoor use case; the temperature-dependent form was
+  investigated but blocked (see `HANDOFF.md`). `A_r/A_D` = 0.73
+  (standing) / 0.70 (sitting) per Fanger (1970).
+
+**Abouelhamd, I. M. S., Kuga, K., and Ito, K. (2024).** "Convective heat
+transfer and drag coefficients of human body in multiple crowd densities
+and configurations in semi-outdoor scenarios." *Building and
+Environment*, 265, 111983. doi:10.1016/j.buildenv.2024.111983.
+
+- **`h_c` source actually implemented.** CFD study of a standing human
+  in semi-outdoor conditions; single-human formula
+  `h_c = 10.25·U_AVE^0.73 W/m²K`, validated across 20 wind velocities,
+  0.71–14.23 m/s — covers this project's real outdoor wind data (unlike
+  every other candidate found). `U_AVE` is a body-averaged wind speed
+  (ground→1.8m) via a power-law profile `u=U_ref·(y/Z_ref)^0.27`
+  (exponent from Meng & Hibi 1998, *J. Wind Engineering* (JAWE) 76,
+  55–64 — a recognized urban-boundary-layer wind-tunnel benchmark).
+  Accessed via a paywall-bypass reading-assistant tool (ScienceDirect),
+  cross-checked with multiple targeted queries — not the primary PDF
+  directly.
+- **`Z_ref` is never stated in either the 2024 paper or (as far as
+  queryable) the 1998 source it cites.** Assumed 10m — the
+  near-universal reference height for this class of urban power-law
+  wind profile in the wind-engineering literature (matches the standard
+  meteorological station height this project's other wind data,
+  Open-Meteo's `wind_ms`, already uses) — but this is an *inferred*
+  assumption, not a quoted fact. Flag accordingly wherever this formula
+  is used.
+
+**Mairiaux, P., Malchaire, J., and Candas, V. (1987).** "Prediction of
+mean skin temperature in warm environments." *European Journal of
+Applied Physiology*, 56, 686–692.
+
+- Real published regression for mean skin temperature (`Ta` validity
+  23–50°C, matches this project's outdoor range) — investigated as a
+  `t_cl` proxy for the `h_r` formula above. **Not adopted**: its `Va`
+  term is only valid 0.2–0.9 m/s, narrower than real project wind data.
+
+**Mehnert, P., et al. (2000).** "Prediction of the average skin
+temperature in warm and hot environments." *European Journal of Applied
+Physiology*, 82, 52–60.
+
+- Follow-up regression, wider `Va` validity (0.1–2 m/s) but requires
+  `T_re` (core body/rectal temperature) — a dynamic physiological state
+  this project has no way to estimate; fixing it at a resting-normal
+  value would understate heat stress during sustained exposure,
+  conflicting with this project's worst-case-leaning design. **Not
+  adopted** — this is where the `h_r` investigation stopped (see
+  `HANDOFF.md` for the full reasoning: a data ceiling — no turbulence
+  intensity in this project's weather source, Open-Meteo — not a
+  literature ceiling).
+
 ## Numerical methods (wall finite-difference model, open task)
 
 **Explicit finite-difference method for 1D transient heat conduction**

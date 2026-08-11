@@ -175,10 +175,11 @@ local solar_gain = require("solar_gain")
   to solar) into an effective air-temperature increment via ASHRAE's real
   operative-temperature formula, t_o = A*t_a + (1-A)*t_r (t_r = t_a +
   delta_mrt), so the increment fed into heat_index_c is (1-A)*delta_mrt.
-  A depends on wind speed -- table found: 0.5 below 0.2 m/s, 0.6 for
-  0.2-0.6 m/s, 0.7 for 0.6-1.0 m/s. Only confirmed up to 1.0 m/s; capped
-  at 0.7 above that pending finding the fuller table (flagged, not
-  silently extrapolated).
+  A = h_c/(h_c+h_r) (ASHRAE Fundamentals Ch.9 Eq.8, a real physical
+  weighting, not curve-fit) -- see solar_correction_c's body for the h_c/
+  h_r sourcing (handoff/citations.md has the full derivation and the
+  2026-08-11 investigation that resolved h_c and hit a real data ceiling
+  on h_r).
 ]]
 function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture)
   local include_direct = not shaded
@@ -187,11 +188,16 @@ function M.solar_correction_c(direct_wm2, diffuse_wm2, wind_ms, altitude_deg, sh
     posture = solar_posture,
   })
 
-  local A
-  if wind_ms < 0.2 then A = 0.5
-  elseif wind_ms < 0.6 then A = 0.6
-  else A = 0.7 -- 0.6-1.0 m/s per the found table; capped here for wind_ms >= 1.0 too
-  end
+  -- h_c: Abouelhamd, Kuga & Ito (2024) single-standing-person outdoor
+  -- CFD formula, validated 0.71-14.23 m/s (assumes wind_ms is a 10m
+  -- reference height by convention -- Z_ref isn't stated in the source,
+  -- see citations.md). h_r: ASHRAE's stock indoor-calibrated constant,
+  -- used as-is and flagged -- the real temperature-dependent form needs
+  -- a clothed-surface-temperature this project can't currently supply
+  -- without a physiological submodel it deliberately doesn't have.
+  local h_c = 10.25 * wind_ms ^ 0.73
+  local h_r = 4.71
+  local A = h_c / (h_c + h_r)
 
   return (1.0 - A) * dmrt
 end

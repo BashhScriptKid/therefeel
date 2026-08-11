@@ -428,6 +428,59 @@ throughout"** before starting.
    to confirm the more rigorous version doesn't regress the numbers
    that were already checked good.
 
+**Follow-up (2026-08-11), RESOLVED (h_c), PARTIALLY BLOCKED (h_r) — NOT
+YET IMPLEMENTED — wind-speed operative-temperature weighting (`A` in
+`solar_correction_c`).** The 3-bin table (0.5/0.6/0.7, capped above
+1.0 m/s wind — see CLAUDE.md "Constants that are guesses") turns out to
+be a coarse binning of a real continuous relationship,
+`A = h_c/(h_c+h_r)` (ASHRAE Fundamentals Ch.9, Eq.8).
+
+**`h_c` (convective coefficient) — decision made, ready to implement.**
+Two real candidate sources, both standing-posture-matched:
+
+1. ASHRAE Ch.9 Table 6, "standing person in moving air" (Seppänen et al.
+   1972): `h_c = 14.79·V^0.69 W/m²K` (`V≥0.152 m/s`), floor `3.97 W/m²K`
+   below that. Validated range only to 1.524 m/s; smooth (not hard-capped)
+   extrapolation beyond.
+2. **Chosen instead:** Abouelhamd, Kuga & Ito (2024), *Building and
+   Environment* — CFD study of a single standing person in a semi-outdoor
+   scenario (doi:10.1016/j.buildenv.2024.111983), single-human formula
+   `h_c = 10.25·U_AVE^0.73 W/m²K`, validated **0.71–14.23 m/s** (20
+   velocities tested) — comfortably covers this project's real wind data
+   (e.g. the documented `wind_ms=3.7` CLI example). `U_AVE` is a
+   body-averaged velocity (ground→1.8m) via a power-law profile
+   (`u=U_ref·(y/Z_ref)^0.27`, exponent from Meng & Hibi 1998 wind-tunnel
+   data). **`Z_ref` is never stated in either paper** — inferred as 10m
+   from convention (near-universal reference height for this class of
+   urban power-law profile in wind engineering; matches Open-Meteo's own
+   `wind_ms` station height) rather than confirmed by quote. Flag this
+   as an inferred assumption in the implementation, same treatment as
+   `WALLLAG_SYNTHETIC_HISTORY_USED`'s honesty pattern. Chosen over the
+  ASHRAE table for the much wider validated range and exact
+  single-person (not crowd) match.
+
+**`h_r` (radiative coefficient) — NOT implemented, stopped at a real
+data ceiling, not a literature ceiling.** ASHRAE's stock constant
+(`4.71 W/m²K`) is only valid for "typical indoor temperatures"; this
+project's hot outdoor range (30–50°C) is outside that. Real formula:
+`h_r = 4·ε·σ·(A_r/A_D)·T̄m³` (ε=0.95, matches `solar_gain.lua`'s
+`lw_abs`; `A_r/A_D`=0.73 standing). Needs `t_cl` (clothed surface temp),
+which this project doesn't model (no PMV/SET submodel, deliberately).
+Chased two published skin-temp regressions as `t_cl` proxies:
+- Mairiaux, Malchaire & Candas (1987), *EJAP* 56:686–692 — `Ta` range
+  23–50°C matches well, but `Va` only valid 0.2–0.9 m/s — narrower than
+  real project wind data.
+- Mehnert et al. (2000), *EJAP* — wider `Va` range (0.1–2 m/s, still
+  short of real cases) but requires `T_re` (core body temperature) — a
+  dynamic physiological state, not a fixable constant; pinning it at a
+  resting-normal value would *understate* heat stress during sustained
+  exposure, cutting against this project's worst-case-leaning stance.
+Also identified but unaddressable with this project's data: turbulence
+intensity swings `h_c` by 30–50% in the pedestrian-wind literature, and
+Open-Meteo (this project's only weather source) doesn't report it.
+**Verdict: ship `h_c` alone; leave `h_r` as the flagged ASHRAE indoor
+constant, out-of-range-but-undocumented-further for hot outdoor cases.**
+
 ---
 
 ## LIVE OPEN TASK #2 — multi-layer finite-difference wall model

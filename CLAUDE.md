@@ -214,11 +214,18 @@ Flagged in-code; do not treat as derived: `wall_time_constant_hours=8`,
 `indoor_wind_factor=0.15`, and the 80/20 direct/diffuse split used only as
 a stand-in when combined shortwave is all that's available. (`k_direct`/
 `k_diffuse` were in this list until 2026-08-10 — replaced by the real
-ASHRAE 55 SolarCal `f_p` derivation, see `solar_gain.lua`. Two smaller
-things from that same change are still simplifications, not fully
-derived: the wind-speed→operative-temperature weighting table is only
-confirmed up to 1.0 m/s wind, capped rather than extrapolated above that;
-and SHARP angle is fixed at 0 — worst-case, always facing the sun —
+ASHRAE 55 SolarCal `f_p` derivation, see `solar_gain.lua`. The
+wind-speed→operative-temperature weighting was a 3-bin table capped at
+1.0 m/s until 2026-08-11 — replaced by a real continuous formula,
+`A = h_c/(h_c+h_r)` (ASHRAE Fundamentals Ch.9 Eq.8); `h_c` is now a
+real, wide-range-validated source (Abouelhamd et al. 2024, 0.71–14.23
+m/s) with one inferred-not-quoted assumption (10m reference height —
+see `handoff/citations.md`); `h_r` is still the ASHRAE indoor-calibrated
+constant, explicitly out-of-range for this project's hot outdoor cases
+— the real fix needs a clothed-surface-temperature this project can't
+currently supply (see `handoff/HANDOFF.md` task #1 follow-up for the
+full chain, including why that path was abandoned rather than forced).
+SHARP angle is still fixed at 0 — worst-case, always facing the sun —
 rather than modeling actual body orientation.)
 
 ## Input validation philosophy (keep consistent)
