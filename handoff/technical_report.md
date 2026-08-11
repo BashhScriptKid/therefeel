@@ -18,12 +18,23 @@ glasshouse, the last split into sealed and passively-vented variants) built
 from published, cited physical and physiological formulas, validated where
 possible against independent reference data, with all remaining
 unvalidated constants explicitly identified rather than presented as
-settled.
+settled. The project's guiding question was never "can this replicate a
+commercial feels-like number" — a black-box output is not a target worth
+matching, only a data point of unknown provenance — but "what actually
+has to be true, physically and physiologically, for a feels-like number
+to be trustworthy at all." Trustworthiness here means auditability: every
+component traces to a cited, checkable source, and every place the model
+falls short of that standard is named explicitly rather than smoothed
+over.
 
 ## 1. Motivation
 
-Commercial feels-like indices are proprietary (Section 2). Investigation
-of the public literature found that the underlying physiological modeling
+Commercial feels-like indices are proprietary (Section 2), which invites
+the wrong question — "how do we match AccuWeather's number" — when the
+useful question is "what is AccuWeather (or any such product) actually
+doing, physically, to arrive at a number, and can that be done openly
+instead." Investigation of the public literature found that the
+underlying physiological modeling
 is not, in fact, secret — Steadman's original 1979 heat-balance model and
 Lu & Romps' 2022 extension are both published with full methodology, and
 in the case of Lu & Romps, a reference software implementation. The gap
@@ -32,7 +43,11 @@ unknowable" turned out to be much smaller than commonly assumed; what
 commercial products add is largely (a) proprietary estimation of inputs
 that aren't directly measured (solar radiation, historically), and
 (b) UX decisions to report a single number rather than expose the
-underlying exposure-state assumptions.
+underlying exposure-state assumptions. Throughout development, commercial
+feels-like products were used only as occasional plausibility checks —
+whether a result was wildly implausible next to a deployed product — never
+as a target to converge toward, since a closer match to an undisclosed
+formula is evidence of similarity, not evidence of correctness.
 
 ## 2. Related work and why it was insufficient as-is
 
