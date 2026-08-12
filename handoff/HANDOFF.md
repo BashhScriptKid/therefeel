@@ -1230,7 +1230,10 @@ adjustment, ~150+ lines) — were both scoped OUT (see below), leaving
 **Four real design decisions were made explicitly (not inferred) before
 implementing**, since they shape the actual API surface:
 
-1. **Scope: outdoor only.** Liljegren's own algorithm only ever computes
+1. **Scope: outdoor only (as of the original 2026-08-12 session — INDOOR
+   NOW IMPLEMENTED, same day, follow-up session; see "Indoor WBGT:
+   implemented" below for the full follow-up record).** Liljegren's own
+   algorithm only ever computes
    the outdoor combination (`WBGT=0.1·Tair+0.2·Tg+0.7·Tnwb`) — there is
    no `solar==0` special case in the source. A commonly-cited indoor
    formula (`WBGT=0.7·Tnwb+0.3·Tg`) exists but is a **separate lineage**
@@ -1291,6 +1294,107 @@ implementing**, since they shape the actual API surface:
    independent approximations in independent subsystems. Do not assume
    fixing one also fixes the other.
 
+---
+
+**Indoor WBGT: implemented (2026-08-12, follow-up session).**
+`WBGT_indoor = 0.7·Tnwb + 0.3·Tg` (no solar term), wired into both
+indoor states via the same `params.compute_wbgt=true` flag used
+outdoors. Full research/decision trail:
+
+**Formula verification.** Confirmed via OSHA's Technical Manual (Section
+III, Ch.4 — a live, directly-fetched primary US-government source) and
+multiple mutually-consistent secondary sources (NIOSH Pub. 2016-106,
+AIHA). HIGH confidence on the formula/coefficients; MEDIUM confidence on
+the specific "ISO 7243" clause attribution — ISO 7243's own text
+remains paywalled (PDF preview served only binary/image streams, same
+problem as ISO 7726 below), so no source read attributed the formula to
+ISO 7243 by clause number, only by "it's the international standard".
+
+**Tg-from-Tr derivation.** No physical globe thermometer exists indoors,
+so Tg is derived from an assumed mean radiant temperature (Tr) via the
+standard globe heat-balance (Kelvin):
+`t_r = [t_g^4 + (h_cg/(EMIS_GLOBE_STD*D_GLOBE_STD^0.4))*(t_g-t_a)]^(1/4)`
+— general form from Teitelbaum, Chen, Meggers, Guo, Houchois, Pantelic &
+Rysanek, "Globe thermometer free convection error potentials",
+*Scientific Reports* 10:2652 (2020), Eq.1-2 (`D_GLOBE_STD=0.15m`,
+`EMIS_GLOBE_STD=0.95`, the 150mm ISO 7726 standard globe — a different
+globe than the outdoor solve's 2in/0.0508m `D_GLOBE`). The convective
+coefficient `h_cg` uses `max(natural, forced)` (ISO 7726 practice, not
+assumed-pure-natural-convection) from two real, peer-reviewed,
+experimentally-validated correlations: d'Ambrosio Alfano, Dell'Isola,
+Ficco, Palella & Riccio, "Small globes and pocket heat stress meters for
+WBGT and PHS evaluations. A critical analysis under controlled
+conditions", *Building and Environment* 226:109781 (2022), Eq.7
+(`h_cg=0.52/D^0.5·|t_g-t_a|^0.475`, natural) and Eq.8
+(`h_cg=1.05·v_a^0.455/D^1.12`, forced) — chosen specifically because
+this paper's own controlled black-enclosure experiments show the older
+ISO 7726/McIntyre coefficient underestimates radiative load by several
+°C at low air velocity (exactly this project's typical indoor case),
+while Eq.7/8 bring the mean error to near-zero across the paper's tested
+conditions. The paper itself and the user provided the actual PDF
+(institutional ScienceDirect access) after a research subagent flagged
+it as the best available candidate — this is the same "read the actual
+primary source, don't trust a secondary summary" discipline used
+elsewhere in this project (the `Z_ref` back-solve, the CIBSE table-entry
+correction).
+
+**CONFIDENCE NOTE — the one real gap in this chain**: Eq.7/8 themselves
+are HIGH confidence (peer-reviewed, experimentally validated, PDF read
+directly). Substituting them into the Teitelbaum et al. general form
+above is MEDIUM confidence — no single source was found stating this
+exact combination. Two independent reasoning chains converged on it: (a)
+this project's own inference from the two papers' matching physical
+quantities (both are "convective coefficient for a globe thermometer",
+same units, same role in the same class of heat-balance equation), and
+(b) an independent derivation performed by Elsevier's own
+literature-search AI assistant when asked to check ISO 7726 and this
+author group's other papers for the explicit combined equation — it
+arrived at the identical combined formula unprompted with the exact
+combination described. Two independently-reasoned agreements are
+corroborating, not equivalent to finding one source that states it
+outright — flagged accordingly in `wbgt.lua`'s own header. ISO 7726
+itself (which would presumably state this combination explicitly, since
+it's the standard both papers build on) remains unreadable — same
+binary-PDF-preview problem as ISO 7243.
+
+**Design decisions (user, 2026-08-12):**
+1. **Mean radiant temperature (Tr) source: "Both"** — defaults to the
+   resolved indoor air temp (walls/furniture assumed in rough
+   equilibrium, this project's usual worst-case-leaning default absent
+   better data) AND accepts an optional override, `wbgt_indoor_tr_c`, for
+   a caller with a real measured/modeled surface temperature — same
+   shape as `solar_svv`/`wind_z_ref_m`.
+2. **Tg derivation method: real formula, not the `Tg≈Tr` low-velocity
+   approximation** originally proposed as a fallback — superseded once
+   the d'Ambrosio Alfano et al. 2022 coefficients were found and
+   confirmed via the PDF read + Elsevier-assistant cross-check above.
+3. **Scope: both indoor states** (shaded_indoors AND direct_indoors),
+   despite their different data shapes. shaded_indoors: Tr defaults to
+   `params.temp_c`, air velocity = `wind_ms * indoor_wind_factor` (reuses
+   the existing indoor wind-relief plumbing). direct_indoors: Tr defaults
+   to the modeled `T_room` (lagged single-node or `wall_fd`, whichever
+   the caller's `use_wall_fd` resolution picked), air velocity = 0.0
+   (natural convection only — this state has no `wind_ms` input at all,
+   by design, since it models a sealed/lagged room with no direct
+   airflow parameter).
+
+**Indoor natural wet bulb (Tnwb)**: reuses `wbgt.lua`'s existing
+`twb_c()` with `rad=false` (plain psychrometric wet bulb, no radiative
+term) rather than researching a new indoor-specific radiative wet-bulb
+correction — `twb_c`'s existing `rad=true` path is built around outdoor
+sky/ground-reflectance assumptions (`emis_atm`, `ALB_SFC`) that don't
+apply indoors, and no ISO 7243 indoor-specific wet-bulb radiative
+formula was found during this session's research. This is a real,
+flagged simplification (indoor Tnwb ignores any radiant asymmetry the
+wick itself would sense from a nearby heat source, say), not a
+researched-and-rejected alternative.
+
+**Not re-litigated from the original scoping**: `pressure_hpa` and the
+fdir/wind-reference-height items above are unchanged — indoor WBGT reuses
+the same `pressure_hpa` param (now valid for both outdoor and indoor)
+and has no solar/fdir concept at all (no solar term in the indoor
+formula).
+
 **Verification performed**: no external reference dataset was available
 in-session (unlike the Lu-Romps/Google-feels-like/CIBSE checkpoints
 elsewhere in this file), so verification was limited to physical
@@ -1316,6 +1420,31 @@ published WBGT worked example, or a real weather-station/OSHA calculator
 comparison), re-run it against `wbgt_outdoor_c` and record the result
 here — this task should not be considered fully validated until that
 happens, only "physically sane and internally consistent."
+
+**Indoor WBGT verification performed** (same caveat as above — physical
+plausibility only, no external reference dataset): via `therefeel.lua`'s
+`compute()`, not `wbgt.lua` standalone (so this exercises the real
+per-state wiring, not just the formula in isolation):
+- shaded_indoors (30°C, 60%RH, wind_ms=0.5 → indoor air velocity≈0.075
+  m/s): `wbgt_c≈25.6°C` — below Tair as expected (wet-bulb depression,
+  no solar/high-globe load), plausible.
+- shaded_indoors, same inputs but `wbgt_indoor_tr_c=45` (hot
+  surfaces/nearby radiant source): `wbgt_c≈30.1°C` — correctly higher
+  than the 25.6°C default-Tr case, confirming the Tr override actually
+  moves Tg/WBGT and isn't a no-op.
+- direct_indoors, worst_case_sealed_room=true, RH=70%, a real-shaped 12h
+  history: `feels_like_c≈59.4°C`, `wbgt_c≈30.9°C` — WBGT correctly much
+  lower than the Lu-Romps heat-index-based `feels_like_c`, consistent
+  with WBGT being a humidity/radiant-weighted metric rather than the
+  same physics as `feels_like_c`; not a bug, a genuine difference in
+  what the two numbers represent (documented at the top of `wbgt.lua`).
+- glasshouse with `compute_wbgt=true` given: correctly ignored
+  (`wbgt_c=nil`, `WBGT_WRONG_STATE_IGNORED` fires) — confirms the
+  wrong-state check actually fires for glasshouse's early-return code
+  path, not just the outdoor/indoor shared path (glasshouse returns
+  before reaching the later shared warning block, so its own copy of
+  these three warnings lives earlier in `compute()` — a real subtlety
+  caught only by testing, not by reading the diff).
 
 ---
 
@@ -1402,7 +1531,7 @@ covered or genuinely out of scope.
    `feels_like_c` moved 7.06°C (default 0.2) → 11.10°C (0.85, full
    snow) — the wiring has real effect, not just param plumbing.
 2. **WBGT (Wet Bulb Globe Temperature) as a second output value: outdoor
-   variant DONE (2026-08-12), indoor deferred — see LIVE OPEN TASK #3.**
+   AND indoor variants both DONE (2026-08-12) — see LIVE OPEN TASK #3.**
    Not a physics improvement to `feels_like_c` (the underlying Lu-Romps
    vapor-pressure physics is already more direct/accurate than what
    WBGT uses internally) but a real, separate, standardized metric that

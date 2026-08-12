@@ -45,15 +45,63 @@
     elsewhere (see CLAUDE.md's Validation discipline section) rather than
     re-deriving or re-bounding it against a theoretical clear-sky max.
 
-  Indoor/no-sun WBGT is NOT implemented here. Liljegren's algorithm only
-  ever produces the outdoor formula (0.1*Tair+0.2*Tg+0.7*Tnwb) -- there is
-  no solar==0 special case in the source. A commonly-cited indoor formula
-  (WBGT=0.7*Tnwb+0.3*Tg) exists but is a SEPARATE lineage (ISO 7243,
-  historically paired with a physically measured globe reading, not
-  Liljegren's modeled Tg) whose atmosphere/sky-view-factor assumptions
-  don't straightforwardly hold indoors (no open sky, a room isn't
-  atmosphere-radiating the way this Tg solve assumes). Deferred as a
-  separate task -- see handoff/HANDOFF.md.
+  Indoor WBGT (2026-08-12, LIVE OPEN TASK #3 follow-up): WBGT_indoor =
+  0.7*Tnwb + 0.3*Tg (no solar term) -- confirmed via OSHA's Technical
+  Manual (Section III Ch.4, a live primary US-government source) and
+  multiple independent secondary sources (NIOSH, AIHA), all mutually
+  consistent; ISO 7243's own clause text remains paywalled/unreadable, so
+  the specific "ISO 7243" attribution is MEDIUM confidence even though
+  the formula itself is HIGH confidence. This is a SEPARATE lineage from
+  Liljegren's outdoor Tg solve (which assumes open-sky/atmospheric
+  radiative exchange) -- indoors there is no sky, so Tg is instead
+  derived from an assumed mean radiant temperature (Tr, defaulting to
+  indoor air temp -- this project has no separate indoor surface-temp
+  model) via the standard globe heat-balance:
+
+    t_r = [t_g^4 + (h_cg/(EMIS_GLOBE_STD*D_GLOBE_STD^0.4))*(t_g-t_a)]^(1/4)  (Kelvin)
+
+  General form: Teitelbaum, Chen, Meggers, Guo, Houchois, Pantelic &
+  Rysanek, "Globe thermometer free convection error potentials",
+  Scientific Reports 10:2652 (2020), Eq.1-2 (D_GLOBE_STD=0.15m,
+  EMIS_GLOBE_STD=0.95, the 150mm standard globe -- NOT the same globe as
+  the outdoor solve's D_GLOBE=0.0508m/2in). h_cg (the convective
+  coefficient) uses the max of two real, peer-reviewed, experimentally-
+  validated correlations from d'Ambrosio Alfano, Dell'Isola, Ficco,
+  Palella & Riccio, "Small globes and pocket heat stress meters for WBGT
+  and PHS evaluations", Building and Environment 226:109781 (2022),
+  Eq.7-8 -- chosen over the older ISO 7726/McIntyre coefficient because
+  this paper's own controlled-black-enclosure experiments show that
+  older coefficient underestimates radiative load by up to several C at
+  low air velocity (exactly this project's typical indoor case), while
+  Eq.7/8 bring the error to near-zero:
+    natural: h_cg = 0.52/D^0.5 * |t_g-t_a|^0.475
+    forced:  h_cg = 1.05*v_a^0.455/D^1.12
+  Taking max(natural, forced) rather than assuming pure natural
+  convection matches ISO 7726 practice (cross-checked independently via
+  Elsevier's own literature-search assistant, which arrived at the same
+  combined-equation substitution independently -- see
+  handoff/HANDOFF.md's LIVE OPEN TASK #3 for the full citation trail).
+  CONFIDENCE NOTE: the natural/forced coefficients (Eq.7/8) are HIGH
+  confidence; substituting them into the Teitelbaum et al. general form
+  above is MEDIUM confidence -- no source was found that shows this
+  exact combination in one place (both my own reasoning and Elsevier's
+  assistant converged on it independently, which is corroborating but
+  not a citable single source).
+
+  Indoor natural wet bulb (Tnwb) reuses this module's own twb_c() with
+  rad=false (plain psychrometric wet bulb, no radiative term) -- no
+  ISO 7243 indoor-specific radiative wet-bulb correction was found, and
+  twb_c's existing rad=true radiative term is built around outdoor
+  sky/ground assumptions (emis_atm, ALB_SFC) that don't apply indoors.
+  This is a real, flagged simplification (indoor Tnwb ignores any
+  radiant asymmetry the wick itself would sense), not a researched
+  indoor-specific formula.
+
+  Indoor air velocity: reuses whatever this project's caller already has
+  per indoor state (shaded_indoors' wind_ms*indoor_wind_factor, or 0.0
+  for direct_indoors which has no wind_ms input at all -- see
+  therefeel.lua's compute() wiring). Same "use what's already available,
+  flag what isn't" treatment as the rest of this module.
 ]]
 
 local M = {}
@@ -93,6 +141,12 @@ local MAX_ITER = 500
 local BEDINGFIELD_DREW_A = 0.56 -- Chilton-Colburn exponent (evap term & cylinder Nu)
 local BEDINGFIELD_DREW_B = 0.281
 local BEDINGFIELD_DREW_C = 0.4
+
+-- Indoor-only: 150mm standard globe (d'Ambrosio Alfano et al. 2022 / ISO
+-- 7726 standard globe) -- distinct from D_GLOBE above, which is the
+-- outdoor solve's 2in/0.0508m globe from Liljegren's own source.
+local D_GLOBE_STD = 0.15
+local EMIS_GLOBE_STD = 0.95
 
 -- ============================================================
 -- Psychrometric / transport-property helpers, all Kelvin/mb in, per
@@ -261,6 +315,79 @@ local function twb_c(tair_c, rh_frac, pair_mb, speed_ms, solar_wm2, fdir, cza, r
     twb_prev = 0.9 * twb_prev + 0.1 * twb_new
   end
   return nil
+end
+
+-- d'Ambrosio Alfano et al. 2022 Eq.7 -- natural (free) convection globe
+-- coefficient, W/(m^2*K). diameter in m; tg_k/ta_k in Kelvin (only their
+-- difference matters, so C would work identically).
+local function h_cg_natural(diameter, tg_k, ta_k)
+  return 0.52 / diameter ^ 0.5 * math.abs(tg_k - ta_k) ^ 0.475
+end
+
+-- d'Ambrosio Alfano et al. 2022 Eq.8 -- forced convection globe coefficient, W/(m^2*K).
+local function h_cg_forced(diameter, speed_ms)
+  return 1.05 * speed_ms ^ 0.455 / diameter ^ 1.12
+end
+
+-- ============================================================
+-- Indoor black globe temperature (Tg), solved from an assumed mean
+-- radiant temperature (Tr) rather than Liljegren's outdoor sky-radiative
+-- balance -- see this file's header for the full derivation and
+-- confidence notes. Same damped fixed-point scheme as tglobe_c/twb_c.
+--
+-- Returns Tglobe (deg C), or nil on non-convergence.
+-- ============================================================
+local function tglobe_indoor_c(tr_c, tair_c, air_velocity_ms)
+  local tr_k = tr_c + 273.15
+  local tair_k = tair_c + 273.15
+  local tglobe_prev = tair_k
+  local v_a = air_velocity_ms or 0.0
+
+  for _ = 1, MAX_ITER do
+    local h_natural = h_cg_natural(D_GLOBE_STD, tglobe_prev, tair_k)
+    local h_forced = (v_a > 0) and h_cg_forced(D_GLOBE_STD, v_a) or 0.0
+    local h_cg = math.max(h_natural, h_forced) -- ISO 7726 practice: larger of the two regimes
+
+    local base = tr_k ^ 4 - (h_cg / (EMIS_GLOBE_STD * D_GLOBE_STD ^ 0.4)) * (tglobe_prev - tair_k)
+    if base < 0 then return nil end
+    local tglobe_new = base ^ 0.25
+
+    if math.abs(tglobe_new - tglobe_prev) < CONVERGENCE then
+      return tglobe_new - 273.15
+    end
+    tglobe_prev = 0.9 * tglobe_prev + 0.1 * tglobe_new
+  end
+  return nil
+end
+
+--[[
+  M.wbgt_indoor_c(temp_c, rh, air_velocity_ms, tr_c, pressure_hpa)
+
+  temp_c, rh (0-100): indoor air temperature/humidity (already the
+    caller's resolved indoor values -- e.g. therefeel.lua's T_room for
+    direct_indoors, or temp_c directly for shaded_indoors).
+  air_velocity_ms: indoor air speed; 0.0 for still/sealed air (natural
+    convection only, direct_indoors' case -- no wind_ms input exists
+    there).
+  tr_c: assumed mean radiant temperature, deg C. Defaults to temp_c if
+    nil (walls/furniture roughly in equilibrium with room air -- this
+    project has no separate indoor surface-temp model to do better).
+  pressure_hpa: optional, same meaning/default as wbgt_outdoor_c.
+
+  Returns wbgt_c, or nil on solver non-convergence.
+]]
+function M.wbgt_indoor_c(temp_c, rh, air_velocity_ms, tr_c, pressure_hpa)
+  local pair_mb = pressure_hpa or 1013.25
+  local rh_frac = rh / 100.0
+  local tr = tr_c or temp_c
+
+  local tg = tglobe_indoor_c(tr, temp_c, air_velocity_ms or 0.0)
+  local tnwb = twb_c(temp_c, rh_frac, pair_mb, air_velocity_ms or 0.0, 0.0, 0.0, 1.0, false)
+  if tg == nil or tnwb == nil then
+    return nil
+  end
+
+  return 0.7 * tnwb + 0.3 * tg
 end
 
 --[[

@@ -47,9 +47,10 @@ separate sync step.
   `solar_gain.lua` (ASHRAE 55 SolarCal `f_p`/ERF/ΔMRT, added 2026-08-10),
   `wall_fd.lua` (opt-in multi-layer finite-difference wall model, wired into
   `direct_indoors` via `use_wall_fd` — added 2026-08-11), `wbgt.lua` (opt-in
-  Wet Bulb Globe Temperature, faithfully ported from Liljegren et al. 2008,
-  wired into outdoor states via `compute_wbgt` — added 2026-08-12, outdoor
-  only, see live task #3).
+  Wet Bulb Globe Temperature — outdoor variant faithfully ported from
+  Liljegren et al. 2008, added 2026-08-12; indoor variant added the same
+  day via a real, peer-reviewed globe heat-balance, see live task #3 —
+  wired into both outdoor and indoor states via `compute_wbgt`).
 - **`ipc_entry.lua` is the live CLI entry point**, built together with the seven
   modules above (see Build) into the `therefeel_ipc` binary. It is a normal
   `require()`-based module now, not a concatenation — there is nothing to
@@ -245,16 +246,24 @@ switch on it instead of matching prose:
   (fires when `ach50` and the already-converted value —
   `custom_infiltration_tau_hours` or `glasshouse_ach` — are both given;
   the already-converted value wins)
-- `WBGT_*` — `compute_wbgt`/`pressure_hpa` (Wet Bulb Globe Temperature,
-  `wbgt.lua`, outdoor-only — see live task #3). `WBGT_WRONG_STATE_IGNORED`
-  on indoor/glasshouse calls (same wrong-state pattern as `WALLLAG_*`);
-  `WBGT_PRESSURE_UNUSED` (outdoor, `pressure_hpa` given but
-  `compute_wbgt` is not true, so it has no effect); `WBGT_NOCONVERGE`
-  (outdoor, `compute_wbgt=true`, but the globe/wet-bulb solver failed to
-  converge — `wbgt_c` is not populated; this is a real possible outcome,
-  not just a defensive check, so callers must check for it rather than
-  assuming the 5th return value/`wbgt_c` CLI field is always present when
-  `compute_wbgt=true`).
+- `WBGT_*` — `compute_wbgt`/`pressure_hpa`/`wbgt_indoor_tr_c` (Wet Bulb
+  Globe Temperature, `wbgt.lua`, valid on outdoor AND indoor — see live
+  task #3). `WBGT_WRONG_STATE_IGNORED` on glasshouse calls only (same
+  wrong-state pattern as `WALLLAG_*`); `WBGT_PRESSURE_UNUSED` (outdoor or
+  indoor, `pressure_hpa` given but `compute_wbgt` is not true, so it has
+  no effect); `WBGT_NOCONVERGE` (outdoor or indoor, `compute_wbgt=true`,
+  but the globe/wet-bulb solver failed to converge — `wbgt_c` is not
+  populated; this is a real possible outcome, not just a defensive check,
+  so callers must check for it rather than assuming the 5th return
+  value/`wbgt_c` CLI field is always present when `compute_wbgt=true`).
+  `wbgt_indoor_tr_c` (indoor-only — overrides the assumed mean radiant
+  temperature used to derive indoor Tg; defaults to the resolved indoor
+  air temp) warns `WBGT_WRONG_STATE_IGNORED` on outdoor/glasshouse calls.
+  Indoor WBGT (2026-08-12) uses a real, peer-reviewed globe heat-balance
+  (d'Ambrosio Alfano et al. 2022) rather than Liljegren's outdoor
+  sky-radiative Tg solve — see `wbgt.lua`'s header for the full citation
+  trail; some steps are MEDIUM confidence, not the same validation bar as
+  the outdoor variant.
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying
@@ -382,20 +391,27 @@ which physical mechanism applies:
    decrement-factor gap itself, which is now small enough not to have
    been the blocker.
 3. **`wbgt.lua` (Wet Bulb Globe Temperature): outdoor variant implemented
-   and wired in (2026-08-12).** Faithfully ported from Liljegren et al.
-   (2008) via its widely-used C reference port, cross-checked against the
-   primary paper and independent ports (R, Cython) — see `wbgt.lua`'s
-   header for the full source trail and deliberate deviations. Wired into
-   both outdoor states via `params.compute_wbgt = true`, returning a
-   SEPARATE `wbgt_c` value (not a component of `feels_like_c`) alongside
-   the usual return values — opt-in, existing callers unaffected. Two
-   items were explicitly scoped OUT and deferred rather than dropped:
-   - **Indoor WBGT.** Liljegren's algorithm only ever produces the
-     outdoor formula (`0.1·Tair+0.2·Tg+0.7·Tnwb`); a commonly-cited
-     indoor formula (`0.7·Tnwb+0.3·Tg`) exists but is a separate lineage
-     (ISO 7243, paired historically with a physically measured globe
-     reading) whose atmosphere/sky-view assumptions don't straightforwardly
-     hold indoors. Needs its own sourcing/scoping before implementation.
+   and wired in (2026-08-12); indoor variant implemented and wired in
+   (2026-08-12, same day, follow-up session).** Outdoor: faithfully
+   ported from Liljegren et al. (2008) via its widely-used C reference
+   port, cross-checked against the primary paper and independent ports
+   (R, Cython) — see `wbgt.lua`'s header for the full source trail and
+   deliberate deviations. Wired into both outdoor states via
+   `params.compute_wbgt = true`, returning a SEPARATE `wbgt_c` value (not
+   a component of `feels_like_c`) alongside the usual return values —
+   opt-in, existing callers unaffected. Indoor: a genuinely separate
+   lineage — `WBGT=0.7·Tnwb+0.3·Tg` (OSHA-confirmed, ISO 7243 attribution
+   medium-confidence), with Tg derived from an assumed mean radiant
+   temperature (`wbgt_indoor_tr_c`, defaults to resolved indoor air temp)
+   via a real, peer-reviewed globe heat-balance (d'Ambrosio Alfano,
+   Dell'Isola, Ficco, Palella & Riccio 2022, *Building and Environment*
+   226:109781) rather than Liljegren's outdoor sky-radiative solve — full
+   citation trail (including a corroborating independent derivation from
+   Elsevier's own literature-search assistant) and confidence notes in
+   `wbgt.lua`'s header and `handoff/HANDOFF.md`'s LIVE OPEN TASK #3.
+   Wired into both indoor states via the same `params.compute_wbgt=true`
+   flag. One item remains explicitly scoped OUT and deferred rather than
+   dropped:
    - **Wind reference height.** Liljegren's own convective-coefficient
      formulas assume wind is measured at `REF_HEIGHT=2.0m`; this
      project's `wind_ms` is fed in as-is with no height adjustment

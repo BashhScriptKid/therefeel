@@ -626,29 +626,46 @@ local wall_fd = require("wall_fd")
                                                -- above); given without h_c_turbulence_factor,
                                                -- warns TURBULENCE_DATA_UNUSED rather than
                                                -- silently doing nothing.
-    compute_wbgt     = <bool, optional>       -- outdoor only: also compute a real Wet Bulb
-                                               -- Globe Temperature (wbgt.lua, faithfully
-                                               -- ported from Liljegren et al. 2008) as a
+    compute_wbgt     = <bool, optional>       -- outdoor or indoor: also compute a real Wet
+                                               -- Bulb Globe Temperature (wbgt.lua) as a
                                                -- SEPARATE returned value (see M.compute's
                                                -- return list) -- not a physics improvement to
                                                -- feels_like_c, a second standardized metric
                                                -- OSHA/military/sports heat-safety guidelines
-                                               -- require by name. Indoor WBGT is not
-                                               -- implemented (Liljegren's algorithm assumes
-                                               -- open-sky/atmospheric radiation). Defaults to
-                                               -- false -- existing callers see zero behavior
-                                               -- change. Can fail to converge on some inputs;
-                                               -- check for WBGT_NOCONVERGE in warnings rather
-                                               -- than assuming the 5th return value is always
+                                               -- require by name. Outdoor: faithfully ported
+                                               -- from Liljegren et al. 2008's real sky-
+                                               -- radiative Tg solve. Indoor (2026-08-12): a
+                                               -- separate ISO-7243-formula (0.7*Tnwb+0.3*Tg)
+                                               -- lineage, with Tg derived from an assumed mean
+                                               -- radiant temperature via a real, peer-reviewed
+                                               -- globe heat-balance -- see wbgt.lua's header
+                                               -- for the full citation trail and confidence
+                                               -- notes (some steps MEDIUM confidence, not the
+                                               -- same validation bar as the outdoor variant).
+                                               -- Not valid on glasshouse. Defaults to false --
+                                               -- existing callers see zero behavior change.
+                                               -- Can fail to converge on some inputs; check for
+                                               -- WBGT_NOCONVERGE in warnings rather than
+                                               -- assuming the 5th return value is always
                                                -- populated when this is true.
-    pressure_hpa     = <mb/hPa, optional>     -- outdoor + compute_wbgt=true only: station
-                                               -- pressure, feeds WBGT's air-density/Reynolds-
-                                               -- number/diffusivity terms. Defaults to 1013.25
-                                               -- (sea-level standard atmosphere) if omitted --
-                                               -- a real, flagged approximation; this project
-                                               -- has no other pressure input. Pass a real
-                                               -- reading if you have one, especially at
+    pressure_hpa     = <mb/hPa, optional>     -- outdoor/indoor + compute_wbgt=true only:
+                                               -- station pressure, feeds WBGT's air-density/
+                                               -- Reynolds-number/diffusivity terms. Defaults to
+                                               -- 1013.25 (sea-level standard atmosphere) if
+                                               -- omitted -- a real, flagged approximation; this
+                                               -- project has no other pressure input. Pass a
+                                               -- real reading if you have one, especially at
                                                -- meaningful elevation.
+    wbgt_indoor_tr_c = <deg C, optional>      -- indoor + compute_wbgt=true only: overrides the
+                                               -- assumed mean radiant temperature used to
+                                               -- derive indoor Tg. Defaults to the resolved
+                                               -- indoor air temp (temp_c for shaded_indoors,
+                                               -- T_room for direct_indoors) if omitted -- this
+                                               -- project has no separate indoor surface-temp
+                                               -- model, so "walls roughly in equilibrium with
+                                               -- room air" is the best available default. Pass
+                                               -- a real measured/modeled surface temperature if
+                                               -- you have one.
     solar_floor_reflectance = <0-1, optional>, -- outdoor only: ground albedo for delta_mrt's
                                                -- ground-reflected solar term. Defaults to 0.2
                                                -- (generic urban/outdoor ground) if omitted --
@@ -816,9 +833,10 @@ local wall_fd = require("wall_fd")
   "I".."VI" from the underlying heat-index solve, or "N/A" for its own
   degenerate edge case -- see heatindex_extended.lua's REGION_DESCRIPTIONS
   for plain-language meaning; nil on hazard, since the solver was never run),
-  wbgt_c (number, only when params.compute_wbgt=true and location=outdoor;
-  nil otherwise, including on WBGT_NOCONVERGE -- a SEPARATE metric from
-  feels_like_c, not a component of it, see compute_wbgt's doc comment above)
+  wbgt_c (number, only when params.compute_wbgt=true and location=outdoor
+  or location=indoor; nil otherwise, including on WBGT_NOCONVERGE -- a
+  SEPARATE metric from feels_like_c, not a component of it, see
+  compute_wbgt's doc comment above)
     Note: for location="glasshouse", if the result exceeds
     glasshouse.HAZARD_THRESHOLD_C, feels_like_c is returned as nil and the
     state label indicates a hazard rather than a feels-like temperature --
@@ -854,6 +872,12 @@ function M.compute(params)
       "custom_tau_hours has no effect for location=glasshouse; glazing has negligible thermal mass")
     warn_if_present("custom_infiltration_tau_hours", "GH_CUSTOMINFILTAU_IGNORED",
       "custom_infiltration_tau_hours has no effect for location=glasshouse; use glasshouse_ach instead")
+    warn_if_present("compute_wbgt", "WBGT_WRONG_STATE_IGNORED",
+      "compute_wbgt only applies to location=outdoor or location=indoor; ignored here")
+    warn_if_present("pressure_hpa", "WBGT_WRONG_STATE_IGNORED",
+      "pressure_hpa only applies to location=outdoor or location=indoor with compute_wbgt=true; ignored here")
+    warn_if_present("wbgt_indoor_tr_c", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_indoor_tr_c only applies to location=indoor with compute_wbgt=true; ignored here")
 
     assert(type(params.temp_c) == "number", "glasshouse requires numeric temp_c")
     assert(type(params.rh) == "number", "glasshouse requires numeric rh")
@@ -1037,16 +1061,31 @@ function M.compute(params)
       "turbulence_length_scale_m only applies to location=outdoor; ignored here")
     warn_if_present("solar_floor_reflectance", "SOLARGAIN_FLOORREFLECT_IGNORED",
       "solar_floor_reflectance only applies to location=outdoor (feeds delta_mrt's ground-reflected solar term); ignored here")
-    warn_if_present("compute_wbgt", "WBGT_WRONG_STATE_IGNORED",
-      "compute_wbgt only applies to location=outdoor (Liljegren's algorithm assumes open-sky/atmospheric radiation; no indoor WBGT model is implemented); ignored here")
-    warn_if_present("pressure_hpa", "WBGT_WRONG_STATE_IGNORED",
-      "pressure_hpa only applies to location=outdoor with compute_wbgt=true; ignored here")
+  end
+
+  -- compute_wbgt/pressure_hpa are valid for location=outdoor (Liljegren's
+  -- sky-radiative Tg solve) AND location=indoor (2026-08-12: the
+  -- indoor Tg-from-assumed-Tr variant, see wbgt.lua's header) -- this
+  -- point is only reached for outdoor/indoor (glasshouse returns earlier
+  -- above, where its own WBGT_WRONG_STATE_IGNORED checks live).
+  if params.location == "outdoor" then
+    warn_if_present("wbgt_indoor_tr_c", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_indoor_tr_c only applies to location=indoor (the outdoor Tg solve uses real sky/solar geometry, not an assumed Tr); ignored here")
   end
 
   local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
 
   local feels_like_c, region
   local wbgt_c
+
+  -- pressure_hpa is meaningful for compute_wbgt on either outdoor or
+  -- indoor (this point is only reached for those two; glasshouse returns
+  -- earlier above, where its own WBGT_PRESSURE_UNUSED-equivalent doesn't
+  -- apply since compute_wbgt is unconditionally wrong-state there).
+  if params.pressure_hpa ~= nil and not params.compute_wbgt then
+    table.insert(warnings, "WBGT_PRESSURE_UNUSED: pressure_hpa was given but compute_wbgt is not "
+      .. "true, so it has no effect; pass compute_wbgt=true to use it")
+  end
 
   if params.location == "outdoor" then
     -- solar_svv (direct) vs. building_height_m/street_width_m (derived via
@@ -1058,10 +1097,6 @@ function M.compute(params)
     elseif svv ~= nil and (params.building_height_m ~= nil or params.street_width_m ~= nil) then
       table.insert(warnings, "SOLARGAIN_SVV_OVERRIDE: solar_svv and building_height_m/street_width_m "
         .. "both given; using solar_svv directly, geometry ignored")
-    end
-    if params.pressure_hpa ~= nil and not params.compute_wbgt then
-      table.insert(warnings, "WBGT_PRESSURE_UNUSED: pressure_hpa was given but compute_wbgt is not "
-        .. "true, so it has no effect; pass compute_wbgt=true to use it")
     end
     assert(type(params.wind_ms) == "number", "outdoor requires numeric wind_ms")
     assert(type(params.direct_wm2) == "number", "outdoor requires numeric direct_wm2")
@@ -1129,6 +1164,15 @@ function M.compute(params)
       assert(type(params.temp_c) == "number", "shaded indoors requires numeric temp_c")
       assert(type(params.wind_ms) == "number", "shaded indoors requires numeric wind_ms")
       feels_like_c, region = M.shaded_indoors_c(params.temp_c, params.rh, params.wind_ms)
+      if params.compute_wbgt then
+        local air_velocity_ms = params.wind_ms * M.config.indoor_wind_factor
+        wbgt_c = wbgt.wbgt_indoor_c(params.temp_c, params.rh, air_velocity_ms,
+          params.wbgt_indoor_tr_c, params.pressure_hpa)
+        if wbgt_c == nil then
+          table.insert(warnings, "WBGT_NOCONVERGE: the indoor WBGT globe/wet-bulb solver did not "
+            .. "converge for these inputs; wbgt_c is not populated")
+        end
+      end
     else
       local history = params.history
       if not history then
@@ -1229,6 +1273,16 @@ function M.compute(params)
           params.rh, T_outdoor_c, T_room, effective_rh))
       end
       feels_like_c, region = M.heat_index_c(T_room, effective_rh)
+      if params.compute_wbgt then
+        -- direct_indoors has no wind_ms input at all (sealed/lagged room
+        -- model) -- natural convection only.
+        wbgt_c = wbgt.wbgt_indoor_c(T_room, effective_rh, 0.0,
+          params.wbgt_indoor_tr_c, params.pressure_hpa)
+        if wbgt_c == nil then
+          table.insert(warnings, "WBGT_NOCONVERGE: the indoor WBGT globe/wet-bulb solver did not "
+            .. "converge for these inputs; wbgt_c is not populated")
+        end
+      end
     end
   end
 
