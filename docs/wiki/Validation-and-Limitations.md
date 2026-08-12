@@ -55,9 +55,9 @@ instead only by physical plausibility (a real but weaker bar):
 - **Rain droplet temperature** has no citable simplification anywhere
   found — the implemented formula avoids needing it.
 
-For the currently-maintained version of this list (this page is a
-snapshot), see `CLAUDE.md`'s "Constants that are guesses, not settled"
-section in the main repository, and `handoff/HANDOFF.md` for the full
-decision history behind each one.
+The above is the complete list of flagged, undecided constants as of
+this writing. For the *decision history* behind each one — what was
+tried, what was rejected, and why — see `handoff/HANDOFF.md` in the
+main repository.
 
 **Related:** [[Physics-and-Citations]] · [[Home]]

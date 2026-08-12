@@ -99,11 +99,12 @@ checks above:
   vapor-pressure-headroom terms using the skin/ambient temperatures
   already available).
 
-For the full, currently-maintained list (this page is a snapshot,
-`CLAUDE.md` is kept current as the model evolves), see
-[`../../CLAUDE.md`](../../CLAUDE.md)'s "Constants that are guesses, not
-settled" section, and [`../../handoff/HANDOFF.md`](../../handoff/HANDOFF.md)
-for the full decision history behind each one.
+The above is the complete list of flagged, undecided constants as of this
+writing. For the *decision history* behind each one — what was tried,
+what was rejected, and why — see
+[`../../handoff/HANDOFF.md`](../../handoff/HANDOFF.md), which documents
+the full reasoning trail (this page gives you the destination, that one
+gives you the journey).
 
 ---
 **Back to:** [README](README.md)
