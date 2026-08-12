@@ -1635,11 +1635,120 @@ session:**
 3. **Rain's evaporative-cooling effect on skin.** Not a missing
    parameter, a missing *mechanism* — wet skin from rain cools via
    evaporation independent of sweat, and nothing in the current model
-   represents this. Would need real thermal-physiology literature
-   (likely a multi-step research thread, same shape as the `h_r`/
-   turbulence-intensity investigations this session), not a quick
-   addition. Precipitation type (see item 1) would also be the trigger
-   signal for this if it's ever built.
+   represents this. **Research started (2026-08-12, third follow-up
+   session) — NOT implemented, this is a scoping/citation record only.**
+   Precipitation type (see item 1) would also be the trigger signal for
+   this if it's ever built.
+
+   **Research record.** Two real, peer-reviewed papers were found and
+   read in full (PDFs supplied by the user via institutional access,
+   same pattern as the indoor-WBGT citation chase), and are genuinely
+   complementary rather than competing:
+
+   - **Ji, Zhang, Ouyang, Cao & Tian (2026), "Hypothermia risk assessment
+     for a mountain marathon in extreme weather using a simplified
+     thermoregulation model," *International Journal of Thermal
+     Sciences* 221:110471.** A cold-weather hypothermia model (built in
+     response to the 2021 Baiyin Mountain Marathon disaster, 21 deaths)
+     that treats rain-wetted skin as a mass-balance-driven coverage
+     fraction: `drs/dt = (ṁ_rain − ṁ_evap)/(ρ_w·h_w·A)` (their Eq. 12),
+     with convective heat transfer split `(1−rs)` dry-skin-to-air vs.
+     `rs` wet-skin-to-rainwater (Eqs. 11, 13). This is a real, citable
+     structural precedent for "how do you track skin wetness over time
+     from rainfall rate vs. evaporation rate" — the piece missing from
+     everything else found in this research thread. **Real gap found**:
+     the paper never gives a numeric value, formula, or citation for
+     `h_sw` (skin-rainwater convective coefficient) or `h_w` (rainwater
+     film thickness) — both appear only as symbols, no parameter table
+     beyond body-layer physical properties. The paper's own conclusion
+     admits this directly: *"the model does not account for complex
+     wetting dynamics or vapor resistance, so the model simulation
+     results can only be regarded as a first-order approximation."*
+     Also: this paper's heat loss is framed entirely as *convective* loss
+     to cold rainwater (`T_w` near 0°C in their scenario) — no explicit
+     *evaporative* flux term from the rain film exists in their main
+     energy balance; `ṁ_evap` only governs how fast `rs` decays, not a
+     heat-loss term itself. Consistent with their cold-weather framing
+     (conduction into near-freezing rainwater dominates over
+     evaporation there) but means this paper alone doesn't hand
+     ThereFeel a hot-weather evaporative-enhancement term.
+
+   - **Oh, Ooka, Nakano, Kikumoto, Ogawa & Choi (2020), "Development of
+     physiological human model considering mist wettedness for
+     mist-spraying environments," *Building and Environment*
+     180:106706.** A genuinely on-point, experimentally-validated
+     (65 human subjects, real skin-temperature measurements against
+     modified 2-node/3-node Gagge-family models) precedent: mist
+     droplets (~10μm) landing on skin are treated as an *additional*
+     evaporative surface, `E_mist`, competing with sweat for skin area.
+     **This closes the two real gaps left after the previous research
+     round**:
+     1. **Combination rule for two independent wetness sources,
+        confirmed real** (previously only a plausible-but-uncited
+        guess): their Eq. 34, `A_mist/A_D = (1−ω_sk)·ω_mist` — mist only
+        wets the fraction of skin sweat hasn't already claimed. Expanded
+        into total effective wetted area this is algebraically identical
+        to `w_total = ω_sk + (1−ω_sk)·ω_mist`, i.e. exactly the
+        "union of independent probabilities" form `1−(1−a)(1−b)`
+        hypothesized (not cited) in the prior research round — now a
+        real citation.
+     2. **The Lewis-relation route confirmed from a primary peer-reviewed
+        nomenclature table**, not just software: `LR = coefficient of
+        Lewis relation (16.5 kPa⁻¹)`, used as `h_e = LR·h_c` inside
+        `E_mist = η_mist·(1−ω_sk)·ω_mist·(p*−p_a)/(1/(f_clo·h_e))` (their
+        Eqs. 9, 37-38) — the same `he=LR·hc` machinery hypothesized
+        against `pythermalcomfort`'s source code in the prior round, now
+        validated against real experimental skin-temperature data
+        (errors of 0.52°C/0.56°C for the modified 2-node/3-node models).
+     **New real finding, not previously known**: an `η_mist`
+     ("effectiveness area factor") term for non-uniform wetting (their
+     mist source sprayed from one side only), empirically calibrated by
+     best-fit to skin-temperature decay: `η_mist ≈ 0.34–0.72` (2-node) /
+     `0.32–0.64` (3-node) — a real, flagged, *tuned* constant (same
+     category as this project's own `indoor_wind_factor`/
+     `wall_time_constant_hours`), not derivable from first principles.
+     Would NOT transfer as-is to rain (falls ~uniformly from above vs.
+     side-sprayed mist) — a rain implementation would need its own
+     default/assumption here, flagged as unvalidated for rain
+     specifically. **Quantified magnitude** (useful plausibility
+     reference): at `ω_mist≈0.25`, mist wettedness contributed 40.4%
+     (2-node) / 37.9% (3-node) of total body heat loss — confirms this
+     mechanism is not a minor correction when active.
+
+   **How the two papers fit together (the actual synthesis, not yet
+   implemented)**: Ji et al. supplies what Oh et al. lacks (a mass-
+   balance ODE for how wetted fraction evolves from rainfall rate vs.
+   evaporation rate — critical because rain's large drops/high mass flux
+   behave differently from mist's near-total-evaporation micro-droplets:
+   at high rainfall the skin saturates, `ω_rain→1`, and excess water
+   simply runs off, capped by the evaporative ceiling `E_max`, not by how
+   much rain falls). Oh et al. supplies what Ji et al. lacks (the actual
+   evaporative-flux formula once wetted fraction is known, validated
+   `LR·h_c` machinery, and the real combination rule with sweat-driven
+   wettedness `ω_sk`). Candidate pipeline, NOT yet designed or
+   implemented: rainfall rate → Ji-et-al-style mass balance → `ω_rain(t)`
+   → Oh-et-al-style combination with `ω_sk` → Oh-et-al-style
+   `LR·h_c`-based evaporative flux term, with rain's own `η_mist`-
+   equivalent (coverage-uniformity factor) as the one remaining
+   unvalidated free parameter. Architecturally, this project's own
+   `heat_index_c` solve (`heatindex_extended.lua`) already has a formal
+   "skin wetness at saturation" concept (Region V, in-code:
+   `"sweat/skin vapor pressure saturation; evaporative cooling capacity
+   exhausted"`) that a rain term would need to interact with — confirmed
+   by direct read of the source, not inferred.
+
+   **Still not resolved, genuinely open**: (a) rain droplet/rainwater
+   temperature has no citable simplification anywhere found (no
+   "≈wet-bulb" rule or similar) — Ji et al.'s own scenario just assumes
+   cold rain ≈ air temp for their cold-weather case, not obviously
+   applicable to warm-rain scenarios; (b) no real-world validation
+   dataset exists for a rain-adjusted heat index the way this project
+   validates other features (no Lu-Romps-style published test case, no
+   Google-badge-style comparison); (c) whether/how this interacts with
+   Lu-Romps' Region V/VI numerical sensitivity has not been checked; (d)
+   the actual derivation (turning the above pipeline into a real formula
+   ThereFeel could implement) has not been attempted — this remains
+   scoping, not a plan.
 
 **Checked and confirmed already-handled or genuinely out of scope —
 recorded so this doesn't get re-litigated from scratch later:**
