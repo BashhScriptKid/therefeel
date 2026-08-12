@@ -15,9 +15,6 @@ section below covers file staleness.
 Working name: **ThereFeel**. License MPL 2.0. Lua 5.4, zero external dependencies
 (stdlib `math` only).
 
-Note: `/home/bashh/Coding/FeelsLike` is a symlink to `/home/bashh/Documents/! Codes/FeelsLike` —
-same files, not two copies.
-
 ## Build
 
 Compiled to a standalone static ELF via `luastatic` (bundles the Lua runtime;
