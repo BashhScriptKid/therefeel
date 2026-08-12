@@ -105,6 +105,12 @@ V/VI (warns `RAINGAIN_SATURATED_IGNORED`) and when `WINDCHILL_APPLIED`
 | `-glasshouse_ach` | `1.0` | Sealed variant only: air changes/hour. |
 | `-forceEmitC` | `false` | Bypass the ≥60°C hazard guard and attempt `feels_like_c` anyway. May still fail outright if the solver has no defined physiological region at that temperature (falls back to `status=hazard`). |
 
+## Output control
+
+| Flag | Default | What it does |
+|---|---|---|
+| `-hide_warnings` | `false` | Any state/call — strips the human-readable message off each warning, keeping only its stable `CODE` token (e.g. `WALLFD_USED; WBGT_NOCONVERGE` instead of the full prose). `warnings=none` is unaffected either way, and the `warnings` key itself is still always present — this only shortens its content, never omits it. |
+
 ## Output fields
 
 | Field | Meaning |

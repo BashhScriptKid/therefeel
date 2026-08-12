@@ -31,6 +31,13 @@
 -- comment. Empty when not requested, or when the solver fails to
 -- converge (check warnings for WBGT_NOCONVERGE).
 --
+-- -hide_warnings true strips the human-readable message off each
+-- warning, printing only its stable CODE token (still ";"-joined) --
+-- e.g. "WALLFD_USED; WBGT_NOCONVERGE" instead of the full prose. Applies
+-- to any call; "warnings=none" is unaffected either way. The warnings
+-- key itself is still always present -- this only shortens its content,
+-- never omits it.
+--
 -- Output on hazard (glasshouse room temperature at/above the 60C
 -- hazard threshold -- see glasshouse.HAZARD_THRESHOLD_C):
 --   feels_like_c=
@@ -164,8 +171,23 @@ if arg then
   -- otherwise a semicolon-joined list (semicolon, not newline, since
   -- this whole output format is one-value-per-line -- a warning message
   -- containing a literal newline would break the KV parsing downstream)
+  --
+  -- -hide_warnings true strips the prose, keeping just the stable CODE
+  -- token from each "CODE: message" entry -- still machine-switchable,
+  -- just quiet. "none" is unaffected either way (there's no prose to
+  -- strip from an empty list). Applies to any call, any state -- purely
+  -- an output-formatting flag, not a physics param, so it needs no
+  -- wrong-state warning of its own.
   if warnings and #warnings > 0 then
-    print_kv("warnings", table.concat(warnings, "; "))
+    if params.hide_warnings then
+      local codes = {}
+      for _, w in ipairs(warnings) do
+        table.insert(codes, w:match("^([^:]+):") or w)
+      end
+      print_kv("warnings", table.concat(codes, "; "))
+    else
+      print_kv("warnings", table.concat(warnings, "; "))
+    end
   else
     print_kv("warnings", "none")
   end

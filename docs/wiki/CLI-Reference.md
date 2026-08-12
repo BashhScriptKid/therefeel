@@ -82,6 +82,12 @@ that feature existed.
 | `-glasshouse_ach` | `1.0` | Sealed variant only. |
 | `-forceEmitC` | `false` | Bypass the ≥60°C hazard guard. |
 
+## Output control
+
+| Flag | Default | What it does |
+|---|---|---|
+| `-hide_warnings` | `false` | Any state/call — strips the message off each warning, keeping only its stable `CODE` token. `warnings=none` and the key's presence are unaffected either way. |
+
 ## Output fields
 
 | Field | Meaning |

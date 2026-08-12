@@ -169,6 +169,13 @@ Stdout always includes `feels_like_c`, `state`, `status`
 stderr**, so the output stays parseable from stdout alone. Exit 0 for
 ok/hazard/forced, 1 for error.
 
+`-hide_warnings true` (any state/call, purely an output-formatting flag)
+strips the human-readable message off each warning, keeping only its
+stable `CODE` token — e.g. `WALLFD_USED; WBGT_NOCONVERGE` instead of the
+full prose. `warnings=none` is unaffected either way, and the `warnings`
+key itself is still always present — this only shortens its content,
+never omits it.
+
 Each warning is `CODE: message` — the code is the first space-delimited
 token (split on the first `": "`), namespaced by subsystem so callers can
 switch on it instead of matching prose:
