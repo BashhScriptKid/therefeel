@@ -263,7 +263,14 @@ switch on it instead of matching prose:
   (d'Ambrosio Alfano et al. 2022) rather than Liljegren's outdoor
   sky-radiative Tg solve — see `wbgt.lua`'s header for the full citation
   trail; some steps are MEDIUM confidence, not the same validation bar as
-  the outdoor variant.
+  the outdoor variant. `wbgt_wind_height_m`/`wbgt_dt_c`/`wbgt_urban`
+  (outdoor-only — the EPA-454/R-99-005 wind-height adjustment, added
+  2026-08-12; `wbgt_wind_height_m` defaults to 10m, `wbgt_dt_c` defaults
+  to the dT<0/near-neutral column, `wbgt_urban` defaults to false/rural)
+  each warn `WBGT_WRONG_STATE_IGNORED` on indoor/glasshouse calls. This
+  session's primary-source verification (direct PDF read, not just the
+  widely-copied C port) found and corrected a real transcription bug in
+  that C port's nighttime stability table — see `wbgt.lua`'s header.
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying
@@ -410,14 +417,19 @@ which physical mechanism applies:
    Elsevier's own literature-search assistant) and confidence notes in
    `wbgt.lua`'s header and `handoff/HANDOFF.md`'s LIVE OPEN TASK #3.
    Wired into both indoor states via the same `params.compute_wbgt=true`
-   flag. One item remains explicitly scoped OUT and deferred rather than
-   dropped:
-   - **Wind reference height.** Liljegren's own convective-coefficient
-     formulas assume wind is measured at `REF_HEIGHT=2.0m`; this
-     project's `wind_ms` is fed in as-is with no height adjustment
-     (Liljegren's ~150-line EPA stability-class wind-height-adjustment
-     subsystem was deliberately not ported). A real, flagged
-     simplification, not silent — but not resolved either.
+   flag. **Wind reference height: implemented (2026-08-12, second
+   follow-up session, same day).** Ported `est_wind_speed()`/
+   `stab_srdt()`, the EPA-454/R-99-005 wind-height power-law adjustment
+   (Sec 6.2.5) and stability classification (Sec 6.4.2, the "SRDT"
+   method) previously scoped out. New optional outdoor-only params:
+   `wbgt_wind_height_m` (defaults to 10m), `wbgt_dt_c` (nighttime-only,
+   defaults to the near-neutral column), `wbgt_urban` (defaults to
+   false/rural). The actual EPA PDF was fetched and read directly to
+   verify the tables — found and corrected a real transcription bug in
+   the widely-copied C reference port's nighttime stability table (its
+   2.0-2.5 m/s row wrongly duplicated the <2.0 m/s row instead of using
+   the EPA document's actual D/E values); see `wbgt.lua`'s header for the
+   full verification.
    Also deliberately deviates from the original in two ways, both
    documented in `wbgt.lua`'s header: uses this project's own real
    `direct_wm2`/`diffuse_wm2` split for the direct-beam fraction instead

@@ -25,13 +25,6 @@
     already computes solar position for SolarCal (solar_position.lua);
     the caller passes cza (cosine of solar zenith angle) directly rather
     than this module re-deriving it from date/time/lat/lon a second time.
-  - est_wind_speed()/stab_srdt() -- the EPA stability-class wind-height
-    adjustment (~150+ lines). wind_ms is fed directly into the
-    convective-coefficient formulas below with NO height adjustment --
-    Liljegren's own code assumes wind is measured at REF_HEIGHT=2.0m;
-    this project's wind_ms is typically a higher (e.g. 10m) meteorological
-    reading elsewhere. Deferred, not silently ignored -- see
-    handoff/HANDOFF.md.
   - calc_solar_parameters()'s own fdir (direct-beam fraction) estimator,
     an empirical clearness-index fit (Liljegren et al. 2008 Eq. 13) built
     for callers who only have a single global-solar reading. This project
@@ -102,6 +95,59 @@
   for direct_indoors which has no wind_ms input at all -- see
   therefeel.lua's compute() wiring). Same "use what's already available,
   flag what isn't" treatment as the rest of this module.
+
+  Outdoor wind-height adjustment (2026-08-12, LIVE OPEN TASK #3's second
+  follow-up): faithfully ported from est_wind_speed()/stab_srdt(), the
+  EPA stability-class wind-height adjustment previously scoped OUT of
+  the initial outdoor port. Both functions are cited in-source to
+  EPA-454/R-99-005 ("Meteorological Monitoring Guidance for Regulatory
+  Modeling Applications", Feb 2000, US EPA OAQPS), Section 6.2.5 (wind
+  power-law extrapolation) and Section 6.4.2 (the Solar Radiation/Delta-T
+  stability classification method, "SRDT", based on Bowen, Dewart & Chen
+  1983) -- the actual EPA PDF was fetched and read directly (2026-08-12)
+  to verify these tables, per this project's usual primary-source
+  discipline, rather than trusting the C port's numbers as-is.
+
+  DISCREPANCY FOUND AND CORRECTED: the widely-copied C reference port's
+  nighttime stability lookup table has a real transcription bug at the
+  "wind speed 2.0-2.5 m/s" row -- it duplicates the "<2.0 m/s" row's
+  values (stability E for dT<0, F for dT>=0) instead of the EPA
+  document's actual Table 6-7 values for that row (D for dT<0, E for
+  dT>=0). Confirmed via direct extraction of EPA-454/R-99-005's Table 6-7
+  (pdftotext -layout, since the PDF's raw text stream doesn't preserve
+  column alignment without it). This module implements the EPA-correct
+  table below, NOT the C port's table -- same "primary source overrides
+  a popular secondary copy" resolution as the CIBSE table-entry
+  correction elsewhere in this project (see handoff/HANDOFF.md task #2).
+  The daytime table and both urban/rural power-law exponent tables
+  (Table 6-2) matched the C port exactly; no other corrections needed.
+
+  New inputs this subsystem needs beyond the base outdoor call (all
+  optional, all genuinely new data this project never had before):
+  - wind_height_m: the height wind_ms was actually measured at. Defaults
+    to 10m if omitted (this project's own documented assumption
+    elsewhere about wind_ms being "typically a higher (e.g. 10m)
+    meteorological reading" -- see CLAUDE.md). The whole adjustment is a
+    no-op if this equals REF_HEIGHT_WIND=2.0m exactly.
+  - dt_c: nighttime-only, a two-level vertical temperature difference
+    (upper level minus lower level, e.g. Liljegren's own reference
+    example is T(10m)-T(2m)), needed only to pick between the dT<0 vs.
+    dT>=0 column of the nighttime stability table. This project has no
+    two-level temperature measurement anywhere -- if omitted, defaults
+    to the dT<0 (no inversion, near-neutral) column rather than the more
+    stable dT>=0 (inversion) column, i.e. the less-extreme assumption
+    when the real data isn't available.
+  - urban: terrain classification (true=urban, false=rural), selects
+    which of Table 6-2's two exponent columns to use. Defaults to false
+    (rural) if omitted -- no strong argument either way for this
+    project's typical use case, so this just matches a generic
+    open-country meteorological siting assumption rather than assuming
+    either extreme.
+  This is a strict wind-speed substitution only: nothing else in
+  tglobe_c/twb_c changes. Reuses cza (already passed to wbgt_outdoor_c)
+  for the daytime/nighttime split -- no dependency on Liljegren's own
+  solarposition() ephemeris beyond that, matching this project's existing
+  cza-substitution strategy for the rest of this module.
 ]]
 
 local M = {}
@@ -147,6 +193,42 @@ local BEDINGFIELD_DREW_C = 0.4
 -- outdoor solve's 2in/0.0508m globe from Liljegren's own source.
 local D_GLOBE_STD = 0.15
 local EMIS_GLOBE_STD = 0.95
+
+-- EPA-454/R-99-005 Sec 6.2.5 -- wind-height adjustment reference height,
+-- distinct from D_GLOBE_STD's indoor globe diameter despite unrelated meaning.
+local REF_HEIGHT_WIND = 2.0 -- m
+
+-- EPA-454/R-99-005 Table 6-2 -- power-law wind-profile exponents by
+-- Pasquill-Gifford stability class (index 1=A .. 6=F), urban vs rural.
+-- Verified against the primary EPA PDF (2026-08-12), matches the C port exactly.
+local WIND_EXP_URBAN = { 0.15, 0.15, 0.20, 0.25, 0.30, 0.30 }
+local WIND_EXP_RURAL = { 0.07, 0.07, 0.10, 0.15, 0.35, 0.55 }
+
+-- EPA-454/R-99-005 Table 6-7 (the "SRDT" method, Bowen, Dewart & Chen
+-- 1983) -- Pasquill-Gifford stability class (1=A .. 6=F) as a function of
+-- daytime solar radiation or nighttime vertical temperature gradient,
+-- each crossed with wind speed. Verified against the primary EPA PDF
+-- (2026-08-12) via pdftotext -layout -- see this file's header for the
+-- real transcription bug found and corrected vs. the widely-copied C
+-- reference port (its nighttime 2.0-2.5 m/s row wrongly duplicated the
+-- <2.0 m/s row instead of using Table 6-7's actual D/E values).
+--
+-- Row index (wind speed bin, m/s): day 0=<2, 1=2-3, 2=3-5, 3=5-6, 4=>=6;
+--                                  night 0=<2.0, 1=2.0-2.5, 2=>=2.5.
+-- Day column index (solar W/m^2): 0=>=925, 1=675-925, 2=175-675, 3=<175.
+-- Night column index (dT degC):   0=dT<0, 1=dT>=0.
+local SRDT_DAY = {
+  { 1, 1, 2, 4 },
+  { 1, 2, 3, 4 },
+  { 2, 2, 3, 4 },
+  { 3, 3, 4, 4 },
+  { 3, 4, 4, 4 },
+}
+local SRDT_NIGHT = {
+  { 5, 6 },
+  { 4, 5 }, -- EPA-correct D,E -- the C port wrongly repeats the <2.0 row's E,F here
+  { 4, 4 },
+}
 
 -- ============================================================
 -- Psychrometric / transport-property helpers, all Kelvin/mb in, per
@@ -390,8 +472,55 @@ function M.wbgt_indoor_c(temp_c, rh, air_velocity_ms, tr_c, pressure_hpa)
   return 0.7 * tnwb + 0.3 * tg
 end
 
+-- EPA-454/R-99-005 Sec 6.4.2 (the SRDT method) -- Pasquill-Gifford
+-- stability class (1=A .. 6=F) from solar radiation (day) or vertical
+-- temperature gradient (night), crossed with wind speed. dt_c may be nil
+-- at night -- see wbgt_outdoor_c's dt_c doc comment for the default.
+local function stab_srdt(daytime, speed_ms, solar_wm2, dt_c)
+  if daytime then
+    local j
+    if solar_wm2 >= 925.0 then j = 1
+    elseif solar_wm2 >= 675.0 then j = 2
+    elseif solar_wm2 >= 175.0 then j = 3
+    else j = 4 end
+
+    local i
+    if speed_ms >= 6.0 then i = 5
+    elseif speed_ms >= 5.0 then i = 4
+    elseif speed_ms >= 3.0 then i = 3
+    elseif speed_ms >= 2.0 then i = 2
+    else i = 1 end
+
+    return SRDT_DAY[i][j]
+  else
+    -- dt_c=nil defaults to the dT<0 (near-neutral, no inversion) column.
+    local j = (dt_c ~= nil and dt_c >= 0.0) and 2 or 1
+
+    local i
+    if speed_ms >= 2.5 then i = 3
+    elseif speed_ms >= 2.0 then i = 2
+    else i = 1 end
+
+    return SRDT_NIGHT[i][j]
+  end
+end
+
+-- EPA-454/R-99-005 Sec 6.2.5 -- power-law extrapolation of wind speed to
+-- REF_HEIGHT_WIND (2.0m), the height Liljegren's convective-coefficient
+-- formulas assume. No-op if measured_height_m already equals
+-- REF_HEIGHT_WIND (matches the original C source's own gating check).
+local function est_wind_speed(speed_ms, measured_height_m, stability_class, urban)
+  if measured_height_m == REF_HEIGHT_WIND then
+    return speed_ms
+  end
+  local exponent = (urban and WIND_EXP_URBAN or WIND_EXP_RURAL)[stability_class]
+  local est_speed = speed_ms * (REF_HEIGHT_WIND / measured_height_m) ^ exponent
+  return math.max(est_speed, MIN_SPEED)
+end
+
 --[[
-  M.wbgt_outdoor_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cza, pressure_hpa)
+  M.wbgt_outdoor_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cza,
+    pressure_hpa, wind_height_m, dt_c, urban)
 
   temp_c, rh (0-100), wind_ms: same as the rest of this project.
   direct_wm2, diffuse_wm2: real measured/forecast solar (Open-Meteo).
@@ -405,18 +534,39 @@ end
     approximation (this project has no pressure input elsewhere); a
     caller with a real reading should supply it, since density/Reynolds
     number/diffusivity all depend on it.
+  wind_height_m: optional, the height wind_ms was actually measured at.
+    Defaults to 10m if nil (this project's own documented assumption
+    about wind_ms elsewhere -- see CLAUDE.md). The EPA wind-height
+    adjustment (est_wind_speed/stab_srdt, see this file's header) is a
+    no-op if this equals 2.0m exactly.
+  dt_c: optional, nighttime-only, a two-level vertical temperature
+    difference (upper minus lower, deg C) used only to pick the
+    stability table's dT<0 vs dT>=0 column. Defaults to the dT<0
+    (near-neutral) column if nil -- this project has no two-level
+    temperature measurement to supply a real value.
+  urban: optional bool, terrain classification for the wind-height
+    power-law exponent table. Defaults to false (rural) if nil.
 
   Returns wbgt_c, or nil on solver non-convergence (caller should surface
   a WBGT_NOCONVERGE-style warning in that case, not treat nil as 0).
 ]]
-function M.wbgt_outdoor_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cza, pressure_hpa)
+function M.wbgt_outdoor_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cza, pressure_hpa,
+    wind_height_m, dt_c, urban)
   local pair_mb = pressure_hpa or 1013.25
   local rh_frac = rh / 100.0
   local total_solar = direct_wm2 + diffuse_wm2
   local fdir = (total_solar > 0) and (direct_wm2 / total_solar) or 0.0
 
-  local tg = tglobe_c(temp_c, rh_frac, pair_mb, wind_ms, total_solar, fdir, cza)
-  local tnwb = twb_c(temp_c, rh_frac, pair_mb, wind_ms, total_solar, fdir, cza, true)
+  local speed = wind_ms
+  local measured_height = wind_height_m or 10.0
+  if measured_height ~= REF_HEIGHT_WIND then
+    local daytime = cza > 0
+    local stability_class = stab_srdt(daytime, wind_ms, total_solar, dt_c)
+    speed = est_wind_speed(wind_ms, measured_height, stability_class, urban or false)
+  end
+
+  local tg = tglobe_c(temp_c, rh_frac, pair_mb, speed, total_solar, fdir, cza)
+  local tnwb = twb_c(temp_c, rh_frac, pair_mb, speed, total_solar, fdir, cza, true)
   if tg == nil or tnwb == nil then
     return nil
   end

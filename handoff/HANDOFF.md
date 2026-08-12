@@ -1278,21 +1278,99 @@ implementing**, since they shape the actual API surface:
    project already trusts real measured/forecast irradiance elsewhere
    (see "Validation methodology" above) rather than re-bounding it
    against a theoretical clear-sky max.
-4. **Wind reference height: `wind_ms` used as-is, no height adjustment —
-   deferred, not silently ignored.** Liljegren's convective-coefficient
-   formulas assume wind is measured at `REF_HEIGHT=2.0m`; adjusting from
-   a different measurement height requires porting `est_wind_speed()`/
-   `stab_srdt()` (EPA stability-class wind-profile adjustment, ~150+
-   lines — a genuinely separate sub-task, unrelated to the core Tg/Tnwb
-   physics). **Decision (user, 2026-08-12): use `wind_ms` directly for
-   now, flag it as an approximation, defer the EPA stability-class
-   adjustment rather than dropping it.** Note this project's `wind_ms` is
-   *also* separately treated as a ~10m-ish reference-height reading
-   elsewhere (the unrelated `h_c`/SolarCal wind-speed conversion, via
-   `wind_z_ref_m`/`U_AVE`) — the two height assumptions (WBGT's implicit
-   2m vs. SolarCal's `Z_ref≈2.64m`) are NOT reconciled or shared; they're
-   independent approximations in independent subsystems. Do not assume
-   fixing one also fixes the other.
+4. **Wind reference height: originally deferred (2026-08-12), IMPLEMENTED
+   the same day in a second follow-up session.** Liljegren's convective-
+   coefficient formulas assume wind is measured at `REF_HEIGHT=2.0m`;
+   `est_wind_speed()`/`stab_srdt()` (EPA-454/R-99-005's power-law wind-
+   height adjustment, Sec 6.2.5, and stability classification, Sec 6.4.2
+   — the "SRDT" method, Bowen, Dewart & Chen 1983) are now ported. Note
+   this project's `wind_ms` is *also* separately treated as a ~10m-ish
+   reference-height reading elsewhere (the unrelated `h_c`/SolarCal
+   wind-speed conversion, via `wind_z_ref_m`/`U_AVE`) — the two height
+   assumptions (WBGT's implicit 2m vs. SolarCal's `Z_ref≈2.64m`) are NOT
+   reconciled or shared; they're independent approximations in
+   independent subsystems, and this implementation deliberately gave the
+   new WBGT-specific param a distinct name (`wbgt_wind_height_m`, not
+   `wind_z_ref_m`) to keep it that way.
+
+---
+
+**Wind reference height: implemented (2026-08-12, second follow-up
+session, same day as the indoor WBGT work above).** Full record:
+
+**Primary-source verification** (matching this project's usual "read the
+actual document" discipline — see the `h_c`/`Z_ref` and CIBSE
+table-entry precedents): the EPA document itself, EPA-454/R-99-005
+("Meteorological Monitoring Guidance for Regulatory Modeling
+Applications," Feb 2000, US EPA OAQPS), was located at
+`https://www.epa.gov/sites/default/files/2020-10/documents/mmgrma_0.pdf`
+via WebSearch and fetched directly (its raw text stream needed
+`pdftotext -layout`, not plain `pdftotext`, to preserve table column
+alignment — plain extraction silently garbled the nighttime table's
+columns into an unreadable run-on, which is why the first extraction
+pass looked ambiguous before this was caught).
+
+**Table 6-2 (power-law wind exponents, urban/rural × stability class
+A-F)**: verified EXACT MATCH against the C reference port's values —
+urban `{0.15,0.15,0.20,0.25,0.30,0.30}`, rural
+`{0.07,0.07,0.10,0.15,0.35,0.55}`. No discrepancy.
+
+**Table 6-7 (SRDT stability classification)**: daytime portion (20
+cells, 5 wind-speed bins × 4 solar bins) verified EXACT MATCH against
+the C port. **Nighttime portion: a real transcription bug found in the
+C port.** EPA's actual table:
+
+| Wind (m/s) | dT<0 | dT≥0 |
+|---|---|---|
+| <2.0 | E | F |
+| 2.0–2.5 | **D** | **E** |
+| ≥2.5 | D | D |
+
+The widely-copied C reference port's `lsrdt` matrix gives `(E,F)` for
+the 2.0–2.5 m/s row — identical to the `<2.0` row — instead of the
+EPA-correct `(D,E)`. This is a genuine transcription error in the
+popular secondary source, not a difference in interpretation or a
+rounding artifact; `wbgt.lua` implements the EPA-correct table
+(`SRDT_NIGHT`), not the C port's, with the discrepancy documented in
+both the constant's own comment and the file header. Same "primary
+source overrides a popular secondary copy" resolution as the CIBSE
+Table 3.54 correction in task #2 above.
+
+**Design decisions (user, 2026-08-12):**
+1. **`wbgt_wind_height_m`: new optional param, defaults to 10m** (not
+   2.0m/no-op) — matches this project's own documented assumption about
+   `wind_ms` being "typically a higher (e.g. 10m) meteorological
+   reading" elsewhere in CLAUDE.md, so existing callers get the
+   adjustment applied by default using that assumption rather than
+   silently skipping it. Explicitly a NEW, separately-named param from
+   the unrelated `wind_z_ref_m` (SolarCal's `h_c` reference height) per
+   the research's own warning not to conflate the two.
+2. **`wbgt_dt_c`: new optional param, defaults to the near-neutral (dT<0)
+   column** when omitted, rather than the more-stable dT≥0/inversion
+   column — the less-extreme assumption when this project has no
+   two-level temperature measurement to supply a real value (this
+   project has never had one; genuinely new data need).
+3. **`wbgt_urban`: new optional param, defaults to false/rural** — no
+   strong argument either way for this project's typical use case, so
+   this matches a generic open-country meteorological siting assumption.
+
+**Implementation**: strict wind-speed substitution only, applied before
+`tglobe_c`/`twb_c` in `M.wbgt_outdoor_c` — no other formula changes.
+Reuses the same `cza` already passed in for the daytime/nighttime split;
+no dependency on Liljegren's own `solarposition()` ephemeris (confirmed
+by the original research pass: `stab_srdt`'s daytime/nighttime split
+uses only `cza>0`, and its solar-magnitude bins use `direct_wm2+
+diffuse_wm2`, not any of `solarposition()`'s other outputs). Verified
+via `wbgt.lua` standalone (no-op at `wind_height_m=2.0` reproduces the
+un-adjusted case exactly; default-vs-explicit-10m match exactly; night
+`dt_c=nil` vs. explicit negative `dt_c` match exactly, confirming the
+default; positive `dt_c` produces a different result, confirming the
+sign actually matters; urban vs. rural diverge at a non-trivial
+measurement height) and via `therefeel.lua`'s `compute()` (outdoor
+wiring produces different values for default-vs-explicit-2m, confirming
+the adjustment actually fires by default now; indoor/glasshouse calls
+with any of the three new params correctly warn `WBGT_WRONG_STATE_
+IGNORED` and don't affect the result).
 
 ---
 

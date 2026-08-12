@@ -666,6 +666,28 @@ local wall_fd = require("wall_fd")
                                                -- room air" is the best available default. Pass
                                                -- a real measured/modeled surface temperature if
                                                -- you have one.
+    wbgt_wind_height_m = <m, optional>        -- outdoor + compute_wbgt=true only: the height
+                                               -- wind_ms was actually measured at. Defaults to
+                                               -- 10m if omitted (this project's own documented
+                                               -- assumption about wind_ms elsewhere). Feeds the
+                                               -- EPA-454/R-99-005 power-law wind-height
+                                               -- adjustment (Liljegren's convective-coefficient
+                                               -- formulas assume 2.0m) -- a no-op if this equals
+                                               -- 2.0m exactly. See wbgt.lua's header for the
+                                               -- primary-source verification, including a real
+                                               -- transcription bug found and corrected vs. the
+                                               -- widely-copied C reference port.
+    wbgt_dt_c        = <deg C, optional>      -- outdoor + compute_wbgt=true only, nighttime-
+                                               -- only: two-level vertical temperature difference
+                                               -- (upper minus lower), used to pick the EPA
+                                               -- stability table's dT<0 vs dT>=0 column. Defaults
+                                               -- to the dT<0 (near-neutral) column if omitted --
+                                               -- this project has no two-level temperature
+                                               -- measurement to supply a real value.
+    wbgt_urban       = <bool, optional>       -- outdoor + compute_wbgt=true only: terrain
+                                               -- classification for the wind-height power-law
+                                               -- exponent table (EPA-454/R-99-005 Table 6-2).
+                                               -- Defaults to false (rural) if omitted.
     solar_floor_reflectance = <0-1, optional>, -- outdoor only: ground albedo for delta_mrt's
                                                -- ground-reflected solar term. Defaults to 0.2
                                                -- (generic urban/outdoor ground) if omitted --
@@ -878,6 +900,12 @@ function M.compute(params)
       "pressure_hpa only applies to location=outdoor or location=indoor with compute_wbgt=true; ignored here")
     warn_if_present("wbgt_indoor_tr_c", "WBGT_WRONG_STATE_IGNORED",
       "wbgt_indoor_tr_c only applies to location=indoor with compute_wbgt=true; ignored here")
+    warn_if_present("wbgt_wind_height_m", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_wind_height_m only applies to location=outdoor with compute_wbgt=true; ignored here")
+    warn_if_present("wbgt_dt_c", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_dt_c only applies to location=outdoor with compute_wbgt=true; ignored here")
+    warn_if_present("wbgt_urban", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_urban only applies to location=outdoor with compute_wbgt=true; ignored here")
 
     assert(type(params.temp_c) == "number", "glasshouse requires numeric temp_c")
     assert(type(params.rh) == "number", "glasshouse requires numeric rh")
@@ -1061,6 +1089,12 @@ function M.compute(params)
       "turbulence_length_scale_m only applies to location=outdoor; ignored here")
     warn_if_present("solar_floor_reflectance", "SOLARGAIN_FLOORREFLECT_IGNORED",
       "solar_floor_reflectance only applies to location=outdoor (feeds delta_mrt's ground-reflected solar term); ignored here")
+    warn_if_present("wbgt_wind_height_m", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_wind_height_m only applies to location=outdoor with compute_wbgt=true (the EPA wind-height adjustment feeds Liljegren's sky-radiative Tg solve); ignored here")
+    warn_if_present("wbgt_dt_c", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_dt_c only applies to location=outdoor with compute_wbgt=true; ignored here")
+    warn_if_present("wbgt_urban", "WBGT_WRONG_STATE_IGNORED",
+      "wbgt_urban only applies to location=outdoor with compute_wbgt=true; ignored here")
   end
 
   -- compute_wbgt/pressure_hpa are valid for location=outdoor (Liljegren's
@@ -1152,7 +1186,8 @@ function M.compute(params)
       -- see wbgt.lua's header).
       local cza = math.sin(altitude_deg * math.pi / 180.0)
       wbgt_c = wbgt.wbgt_outdoor_c(params.temp_c, params.rh, params.wind_ms,
-        params.direct_wm2, params.diffuse_wm2, cza, params.pressure_hpa)
+        params.direct_wm2, params.diffuse_wm2, cza, params.pressure_hpa,
+        params.wbgt_wind_height_m, params.wbgt_dt_c, params.wbgt_urban)
       if wbgt_c == nil then
         table.insert(warnings, "WBGT_NOCONVERGE: the WBGT globe/wet-bulb solver did not converge "
           .. "for these inputs; wbgt_c is not populated")
