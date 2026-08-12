@@ -151,6 +151,7 @@ end
 
 local solar_position = require("solar_position")
 local solar_gain = require("solar_gain")
+local wbgt = require("wbgt")
 
 --[[
   solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg,
@@ -176,6 +177,9 @@ local solar_gain = require("solar_gain")
   solar_svv: optional, see M.compute's docstring. Sky view factor for the
     diffuse/reflected terms (Oke 1981 canyon geometry, or a direct value);
     defaults to 1.0 (fully open sky) if nil -- existing callers unaffected.
+  solar_floor_reflectance: optional, see M.compute's docstring. Ground
+    albedo for the ground-reflected solar term; defaults to 0.2 (generic
+    urban/outdoor ground) if nil -- existing callers unaffected.
 
   SHARP (solar horizontal angle relative to body facing direction) is
   fixed at 0 (worst-case: always facing the sun) rather than exposed as a
@@ -194,12 +198,13 @@ local solar_gain = require("solar_gain")
   h_r sourcing (handoff/citations.md has the full derivation; both h_c
   and h_r are now real formulas, resolved 2026-08-11).
 ]]
-function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor)
+function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance)
   local include_direct = not shaded
   local dmrt = solar_gain.delta_mrt(altitude_deg, 0.0, direct_wm2, diffuse_wm2, include_direct, {
     asw = solar_asw,
     posture = solar_posture,
     f_svv = solar_svv,
+    floor_reflectance = solar_floor_reflectance,
   })
   local t_r = temp_c + dmrt
 
@@ -261,9 +266,9 @@ function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude
   return (1.0 - A) * dmrt
 end
 
-function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor)
+function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance)
   local base, region = M.heat_index_c(temp_c, rh)
-  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor)
+  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance)
   return base + solar, region
 end
 
@@ -621,6 +626,40 @@ local wall_fd = require("wall_fd")
                                                -- above); given without h_c_turbulence_factor,
                                                -- warns TURBULENCE_DATA_UNUSED rather than
                                                -- silently doing nothing.
+    compute_wbgt     = <bool, optional>       -- outdoor only: also compute a real Wet Bulb
+                                               -- Globe Temperature (wbgt.lua, faithfully
+                                               -- ported from Liljegren et al. 2008) as a
+                                               -- SEPARATE returned value (see M.compute's
+                                               -- return list) -- not a physics improvement to
+                                               -- feels_like_c, a second standardized metric
+                                               -- OSHA/military/sports heat-safety guidelines
+                                               -- require by name. Indoor WBGT is not
+                                               -- implemented (Liljegren's algorithm assumes
+                                               -- open-sky/atmospheric radiation). Defaults to
+                                               -- false -- existing callers see zero behavior
+                                               -- change. Can fail to converge on some inputs;
+                                               -- check for WBGT_NOCONVERGE in warnings rather
+                                               -- than assuming the 5th return value is always
+                                               -- populated when this is true.
+    pressure_hpa     = <mb/hPa, optional>     -- outdoor + compute_wbgt=true only: station
+                                               -- pressure, feeds WBGT's air-density/Reynolds-
+                                               -- number/diffusivity terms. Defaults to 1013.25
+                                               -- (sea-level standard atmosphere) if omitted --
+                                               -- a real, flagged approximation; this project
+                                               -- has no other pressure input. Pass a real
+                                               -- reading if you have one, especially at
+                                               -- meaningful elevation.
+    solar_floor_reflectance = <0-1, optional>, -- outdoor only: ground albedo for delta_mrt's
+                                               -- ground-reflected solar term. Defaults to 0.2
+                                               -- (generic urban/outdoor ground) if omitted --
+                                               -- existing callers see zero behavior change.
+                                               -- Fresh snow is ~0.8-0.9; a caller who knows
+                                               -- actual ground conditions (snow cover, wintry
+                                               -- mix, bare ground) should pass a real value --
+                                               -- this project has no category-string mapping
+                                               -- (e.g. precipitation type) to derive it from,
+                                               -- deliberately (see handoff/HANDOFF.md's v3
+                                               -- variable-audit entry for why).
     history         = { ... }                 -- required only for indoor + shaded=false
                                                -- (direct_indoors); see lagged_room_temp_c.
                                                -- PREFERRED over hi_temp_c/lo_temp_c below --
@@ -776,7 +815,10 @@ local wall_fd = require("wall_fd")
   strings), region (string, one of Steadman's six thermoregulatory regions
   "I".."VI" from the underlying heat-index solve, or "N/A" for its own
   degenerate edge case -- see heatindex_extended.lua's REGION_DESCRIPTIONS
-  for plain-language meaning; nil on hazard, since the solver was never run)
+  for plain-language meaning; nil on hazard, since the solver was never run),
+  wbgt_c (number, only when params.compute_wbgt=true and location=outdoor;
+  nil otherwise, including on WBGT_NOCONVERGE -- a SEPARATE metric from
+  feels_like_c, not a component of it, see compute_wbgt's doc comment above)
     Note: for location="glasshouse", if the result exceeds
     glasshouse.HAZARD_THRESHOLD_C, feels_like_c is returned as nil and the
     state label indicates a hazard rather than a feels-like temperature --
@@ -993,11 +1035,18 @@ function M.compute(params)
       "turbulence_intensity only applies to location=outdoor; ignored here")
     warn_if_present("turbulence_length_scale_m", "SOLARGAIN_TURBULENCE_IGNORED",
       "turbulence_length_scale_m only applies to location=outdoor; ignored here")
+    warn_if_present("solar_floor_reflectance", "SOLARGAIN_FLOORREFLECT_IGNORED",
+      "solar_floor_reflectance only applies to location=outdoor (feeds delta_mrt's ground-reflected solar term); ignored here")
+    warn_if_present("compute_wbgt", "WBGT_WRONG_STATE_IGNORED",
+      "compute_wbgt only applies to location=outdoor (Liljegren's algorithm assumes open-sky/atmospheric radiation; no indoor WBGT model is implemented); ignored here")
+    warn_if_present("pressure_hpa", "WBGT_WRONG_STATE_IGNORED",
+      "pressure_hpa only applies to location=outdoor with compute_wbgt=true; ignored here")
   end
 
   local state = (params.shaded and "shaded" or "direct") .. "_" .. (params.location == "outdoor" and "outdoors" or "indoors")
 
   local feels_like_c, region
+  local wbgt_c
 
   if params.location == "outdoor" then
     -- solar_svv (direct) vs. building_height_m/street_width_m (derived via
@@ -1009,6 +1058,10 @@ function M.compute(params)
     elseif svv ~= nil and (params.building_height_m ~= nil or params.street_width_m ~= nil) then
       table.insert(warnings, "SOLARGAIN_SVV_OVERRIDE: solar_svv and building_height_m/street_width_m "
         .. "both given; using solar_svv directly, geometry ignored")
+    end
+    if params.pressure_hpa ~= nil and not params.compute_wbgt then
+      table.insert(warnings, "WBGT_PRESSURE_UNUSED: pressure_hpa was given but compute_wbgt is not "
+        .. "true, so it has no effect; pass compute_wbgt=true to use it")
     end
     assert(type(params.wind_ms) == "number", "outdoor requires numeric wind_ms")
     assert(type(params.direct_wm2) == "number", "outdoor requires numeric direct_wm2")
@@ -1036,7 +1089,7 @@ function M.compute(params)
       if applicable then
         local base = M.wind_chill_c(params.temp_c, params.wind_ms)
         local solar = M.solar_correction_c(params.temp_c, params.direct_wm2, params.diffuse_wm2,
-          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor)
+          params.wind_ms, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor, params.solar_floor_reflectance)
         feels_like_c = base + solar
         region = nil -- wind chill doesn't come from the heat-index solver, no region applies
         table.insert(warnings, string.format(
@@ -1050,11 +1103,25 @@ function M.compute(params)
         table.insert(warnings, "WINDCHILL_NOOP: outside NWS formula's validity range (" .. reason
           .. "); computed via heat index instead")
         feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor)
+          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor, params.solar_floor_reflectance)
       end
     else
       feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor)
+        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor, params.solar_floor_reflectance)
+    end
+
+    if params.compute_wbgt then
+      -- cza (cosine of solar zenith angle) = cos(90-altitude) = sin(altitude) --
+      -- reuses the zenith angle already computed above rather than a second
+      -- ephemeris (Liljegren's own solarposition() is deliberately not ported;
+      -- see wbgt.lua's header).
+      local cza = math.sin(altitude_deg * math.pi / 180.0)
+      wbgt_c = wbgt.wbgt_outdoor_c(params.temp_c, params.rh, params.wind_ms,
+        params.direct_wm2, params.diffuse_wm2, cza, params.pressure_hpa)
+      if wbgt_c == nil then
+        table.insert(warnings, "WBGT_NOCONVERGE: the WBGT globe/wet-bulb solver did not converge "
+          .. "for these inputs; wbgt_c is not populated")
+      end
     end
 
   else -- indoor
@@ -1165,7 +1232,7 @@ function M.compute(params)
     end
   end
 
-  return feels_like_c, state, warnings, region
+  return feels_like_c, state, warnings, region, wbgt_c
 end
 
 return M

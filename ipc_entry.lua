@@ -25,6 +25,12 @@
 --   state=direct_outdoors
 --   status=ok
 --
+-- wbgt_c (Wet Bulb Globe Temperature) is a SEPARATE metric from
+-- feels_like_c, only populated when -compute_wbgt true is passed
+-- (location=outdoor only) -- see therefeel.lua's compute_wbgt doc
+-- comment. Empty when not requested, or when the solver fails to
+-- converge (check warnings for WBGT_NOCONVERGE).
+--
 -- Output on hazard (glasshouse room temperature at/above the 60C
 -- hazard threshold -- see glasshouse.HAZARD_THRESHOLD_C):
 --   feels_like_c=
@@ -128,7 +134,7 @@ if arg then
 
   local params = params_or_err
 
-  local compute_ok, result_or_err, state, warnings, region = pcall(fl_mod.compute, params)
+  local compute_ok, result_or_err, state, warnings, region, wbgt_c = pcall(fl_mod.compute, params)
 
   if not compute_ok then
     print_kv("status", "error")
@@ -170,6 +176,11 @@ if arg then
   -- never run -- same convention as feels_like_c.
   print_kv("region", region)
   print_kv("region_desc", region and heatindex_ext.REGION_DESCRIPTIONS[region])
+
+  -- wbgt_c: only populated when -compute_wbgt true was passed (outdoor
+  -- only) and the solver converged; empty otherwise (check warnings for
+  -- WBGT_NOCONVERGE to distinguish "not requested" from "solver failed").
+  print_kv("wbgt_c", wbgt_c)
 
   os.exit(0)
 end

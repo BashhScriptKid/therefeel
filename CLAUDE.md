@@ -24,7 +24,7 @@ no Lua needed at runtime). Requires `liblua5.4-dev`.
 ```bash
 # the live target — builds ./therefeel_ipc straight from the modular source
 lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
-  solar_position.lua solar_gain.lua wall_fd.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+  solar_position.lua solar_gain.lua wall_fd.lua wbgt.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
 
 # regenerates the (stale) legacy monolith from the multi-file modules
 ./build_monolith.sh
@@ -46,8 +46,11 @@ separate sync step.
   models), `heatindex_extended.lua`, `glasshouse.lua`, `solar_position.lua`,
   `solar_gain.lua` (ASHRAE 55 SolarCal `f_p`/ERF/ΔMRT, added 2026-08-10),
   `wall_fd.lua` (opt-in multi-layer finite-difference wall model, wired into
-  `direct_indoors` via `use_wall_fd` — added 2026-08-11).
-- **`ipc_entry.lua` is the live CLI entry point**, built together with the six
+  `direct_indoors` via `use_wall_fd` — added 2026-08-11), `wbgt.lua` (opt-in
+  Wet Bulb Globe Temperature, faithfully ported from Liljegren et al. 2008,
+  wired into outdoor states via `compute_wbgt` — added 2026-08-12, outdoor
+  only, see live task #3).
+- **`ipc_entry.lua` is the live CLI entry point**, built together with the seven
   modules above (see Build) into the `therefeel_ipc` binary. It is a normal
   `require()`-based module now, not a concatenation — there is nothing to
   hand-resync.
@@ -191,27 +194,34 @@ switch on it instead of matching prose:
 - `SOLARGAIN_*` — `solar_asw`/`solar_posture`/`solar_svv`/
   `building_height_m`/`street_width_m`/`wind_z_ref_m`/
   `h_c_turbulence_factor`/`turbulence_intensity`/
-  `turbulence_length_scale_m` wrong-location warnings
-  (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`,
+  `turbulence_length_scale_m`/`solar_floor_reflectance` wrong-location
+  warnings (`SOLARGAIN_ASW_IGNORED`, `SOLARGAIN_POSTURE_IGNORED`,
   `SOLARGAIN_SVV_IGNORED`, `SOLARGAIN_ZREF_IGNORED`,
-  `SOLARGAIN_TURBULENCE_IGNORED`) — all outdoor-only (feed the SolarCal
-  solar correction / `h_c` wind conversion), ignored on
-  indoor/glasshouse calls; plus `SOLARGAIN_SVV_OVERRIDE` (fires when
-  both `solar_svv` and `building_height_m`/`street_width_m` are given —
-  `solar_svv` wins, geometry ignored, not a wrong-state warning like the
-  others in this group). `wind_z_ref_m` overrides the `h_c` formula's
-  assumed 2.64m reference height (see live task #1 follow-up) — no
-  override/conflict warning needed since it's a single scalar, not a
-  two-path derivation like `solar_svv`. `h_c_turbulence_factor`
-  multiplies `h_c` directly — a real, documented gap (turbulence
-  intensity swings `h_c` 30-50%+) this project has no formula to
-  correct itself (needs a turbulence length scale too, via a paywalled
-  "equivalent wind speed" method), so it's a fill-in-the-blank for a
-  caller who has the real correction already, not something this
-  project computes. `turbulence_intensity`/`turbulence_length_scale_m`
-  are informational pass-throughs only — given without
-  `h_c_turbulence_factor`, they warn `TURBULENCE_DATA_UNUSED` rather
-  than silently doing nothing.
+  `SOLARGAIN_TURBULENCE_IGNORED`, `SOLARGAIN_FLOORREFLECT_IGNORED`) —
+  all outdoor-only (feed the SolarCal solar correction / `h_c` wind
+  conversion), ignored on indoor/glasshouse calls; plus
+  `SOLARGAIN_SVV_OVERRIDE` (fires when both `solar_svv` and
+  `building_height_m`/`street_width_m` are given — `solar_svv` wins,
+  geometry ignored, not a wrong-state warning like the others in this
+  group). `wind_z_ref_m` overrides the `h_c` formula's assumed 2.64m
+  reference height (see live task #1 follow-up) — no override/conflict
+  warning needed since it's a single scalar, not a two-path derivation
+  like `solar_svv`. `h_c_turbulence_factor` multiplies `h_c` directly —
+  a real, documented gap (turbulence intensity swings `h_c` 30-50%+)
+  this project has no formula to correct itself (needs a turbulence
+  length scale too, via a paywalled "equivalent wind speed" method), so
+  it's a fill-in-the-blank for a caller who has the real correction
+  already, not something this project computes.
+  `turbulence_intensity`/`turbulence_length_scale_m` are informational
+  pass-throughs only — given without `h_c_turbulence_factor`, they warn
+  `TURBULENCE_DATA_UNUSED` rather than silently doing nothing.
+  `solar_floor_reflectance` overrides `delta_mrt`'s ground-albedo
+  default (0.2, generic urban/outdoor ground) for the ground-reflected
+  solar term — e.g. fresh snow ≈0.8-0.9. No category-string mapping
+  (e.g. precipitation type) is provided; the caller supplies a real
+  numeric value from their own knowledge of ground conditions (v3,
+  2026-08-12 — see `handoff/HANDOFF.md`'s variable-audit entry for why
+  a fixed enum was deliberately rejected).
 - `WALLFD_*` — `use_wall_fd` and its `wall_fd_*` tuning knobs
   (`WALLFD_WRONG_STATE_IGNORED` — same wrong-state pattern as `WALLLAG_*`)
   plus `WALLFD_USED` (always fires when `use_wall_fd=true` — not a
@@ -235,6 +245,16 @@ switch on it instead of matching prose:
   (fires when `ach50` and the already-converted value —
   `custom_infiltration_tau_hours` or `glasshouse_ach` — are both given;
   the already-converted value wins)
+- `WBGT_*` — `compute_wbgt`/`pressure_hpa` (Wet Bulb Globe Temperature,
+  `wbgt.lua`, outdoor-only — see live task #3). `WBGT_WRONG_STATE_IGNORED`
+  on indoor/glasshouse calls (same wrong-state pattern as `WALLLAG_*`);
+  `WBGT_PRESSURE_UNUSED` (outdoor, `pressure_hpa` given but
+  `compute_wbgt` is not true, so it has no effect); `WBGT_NOCONVERGE`
+  (outdoor, `compute_wbgt=true`, but the globe/wet-bulb solver failed to
+  converge — `wbgt_c` is not populated; this is a real possible outcome,
+  not just a defensive check, so callers must check for it rather than
+  assuming the 5th return value/`wbgt_c` CLI field is always present when
+  `compute_wbgt=true`).
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying
@@ -361,3 +381,35 @@ which physical mechanism applies:
    root-caused but still unresolved which one to trust more), not the
    decrement-factor gap itself, which is now small enough not to have
    been the blocker.
+3. **`wbgt.lua` (Wet Bulb Globe Temperature): outdoor variant implemented
+   and wired in (2026-08-12).** Faithfully ported from Liljegren et al.
+   (2008) via its widely-used C reference port, cross-checked against the
+   primary paper and independent ports (R, Cython) — see `wbgt.lua`'s
+   header for the full source trail and deliberate deviations. Wired into
+   both outdoor states via `params.compute_wbgt = true`, returning a
+   SEPARATE `wbgt_c` value (not a component of `feels_like_c`) alongside
+   the usual return values — opt-in, existing callers unaffected. Two
+   items were explicitly scoped OUT and deferred rather than dropped:
+   - **Indoor WBGT.** Liljegren's algorithm only ever produces the
+     outdoor formula (`0.1·Tair+0.2·Tg+0.7·Tnwb`); a commonly-cited
+     indoor formula (`0.7·Tnwb+0.3·Tg`) exists but is a separate lineage
+     (ISO 7243, paired historically with a physically measured globe
+     reading) whose atmosphere/sky-view assumptions don't straightforwardly
+     hold indoors. Needs its own sourcing/scoping before implementation.
+   - **Wind reference height.** Liljegren's own convective-coefficient
+     formulas assume wind is measured at `REF_HEIGHT=2.0m`; this
+     project's `wind_ms` is fed in as-is with no height adjustment
+     (Liljegren's ~150-line EPA stability-class wind-height-adjustment
+     subsystem was deliberately not ported). A real, flagged
+     simplification, not silent — but not resolved either.
+   Also deliberately deviates from the original in two ways, both
+   documented in `wbgt.lua`'s header: uses this project's own real
+   `direct_wm2`/`diffuse_wm2` split for the direct-beam fraction instead
+   of Liljegren's own single-reading empirical estimator (more accurate
+   given better input data), and does not port Liljegren's
+   clearness-index-based clamp/rescale of the solar input (this project
+   already trusts real measured/forecast irradiance elsewhere, per the
+   Validation discipline section above). `pressure_hpa` (optional,
+   defaults to 1013.25mb standard atmosphere) is a genuinely new input
+   surface this project didn't have before — flagged as an approximation
+   when omitted, same treatment as other guessed constants here.

@@ -1199,6 +1199,126 @@ changed and how to opt back out.
 
 ---
 
+## LIVE OPEN TASK #3 — WBGT indoor variant + wind-height adjustment
+
+**Outdoor WBGT implemented (2026-08-12)** — `wbgt.lua`, wired into
+`therefeel.lua`'s outdoor states via `params.compute_wbgt=true`. Faithful
+port of Liljegren, Carter, Amos & Craig (2008), "Modeling the Wet Bulb
+Globe Temperature Using Standard Meteorological Measurements" (J Occup
+Environ Hyg 5(10):645-655), via its widely-used C reference port
+(github.com/mdljts/wbgt) — extracted and cross-checked (2026-08-12)
+against the primary paper and two other independent ports (R:
+anacv/HeatStress, Cython: PyWBGT). No formula/constant disagreements
+found among sources. Full physics spec (every helper function, constant,
+and formula) is preserved in `wbgt.lua`'s own header/comments — this
+section is the *scoping and decision* record, not a duplicate of the
+physics.
+
+**Why this was tractable in one session**: the research (delegated to a
+subagent that read the full 913-line C reference source) found Tg and
+Tnwb are **fully independent** 1D nonlinear solves — neither depends on
+the other's output, both use the same trivial damped fixed-point
+(successive-substitution, 90/10 damping) iteration scheme, not
+Newton/bisection. No external solver library needed; Lua stdlib `math`
+(`exp`, `log`, `sqrt`, `^`, `tan`, `cos`, `acos`, `abs`) covers
+everything. The genuinely large parts of the original C file —
+`solarposition()` (a ~230-line standalone ephemeris) and
+`est_wind_speed()`/`stab_srdt()` (an EPA stability-class wind-height
+adjustment, ~150+ lines) — were both scoped OUT (see below), leaving
+~150-200 lines of straightforward, uncoupled scalar physics to port.
+
+**Four real design decisions were made explicitly (not inferred) before
+implementing**, since they shape the actual API surface:
+
+1. **Scope: outdoor only.** Liljegren's own algorithm only ever computes
+   the outdoor combination (`WBGT=0.1·Tair+0.2·Tg+0.7·Tnwb`) — there is
+   no `solar==0` special case in the source. A commonly-cited indoor
+   formula (`WBGT=0.7·Tnwb+0.3·Tg`) exists but is a **separate lineage**
+   (ISO 7243), historically paired with a physically measured globe
+   thermometer reading, not Liljegren's *modeled* Tg — and Tg's own solve
+   assumes atmospheric/sky radiative exchange (`emis_atm`, ground albedo
+   `ALB_SFC`) that doesn't straightforwardly hold indoors (no open sky, a
+   room isn't atmosphere-radiating the way this Tg formula assumes).
+   **Decision (user, 2026-08-12): outdoor only for now, indoor explicitly
+   deferred as its own task rather than dropped or hand-waved in.**
+   Next steps if picked up: (a) source ISO 7243's indoor formula
+   properly (not from a secondary citation — same discipline as the
+   CIBSE table-entry correction in task #2), (b) decide what to do about
+   Tg without solar/sky-view — plausible options: reuse this project's
+   existing indoor room-temperature model (`lagged_room_temp_c` /
+   `wall_fd.lua`) as a stand-in mean-radiant-temperature proxy for Tg
+   instead of solving Liljegren's own sky-radiative Tg balance at all, or
+   find whether ISO 7243 has its own simpler indoor Tg estimation. Not
+   scoped further than this.
+2. **`pressure_hpa`: optional, defaults to 1013.25mb (sea-level standard
+   atmosphere).** The model genuinely needs station pressure (air
+   density/Reynolds number/diffusivity all depend on it) and this
+   project had no pressure input anywhere before this. **Decision (user,
+   2026-08-12): optional with a flagged standard-atmosphere default**,
+   consistent with this project's existing guessed-constant-flagging
+   discipline, rather than a hard-required new input that would burden
+   every caller.
+3. **Direct-beam fraction (`fdir`): uses this project's own real
+   `direct_wm2`/`diffuse_wm2` split**, not Liljegren's own empirical
+   `normsolar`-based estimator (his Eq. 13, an empirical exponential fit
+   to a single global-solar clearness index — confirmed via primary-paper
+   cross-check to be genuinely Liljegren's own equation, not borrowed
+   from elsewhere, so there was no discrepancy to resolve here — the
+   deviation is deliberate, not a disagreement). **Decision (user,
+   2026-08-12): use the real split** — more accurate than the original
+   algorithm's own estimator, given this project already has better
+   input data (Open-Meteo's real direct/diffuse), same reasoning as
+   `solar_gain.lua`'s identical deviation from pythermalcomfort's public
+   API. Correspondingly, Liljegren's own clamp/rescale of the solar
+   magnitude itself (`solar = normsolar*toasolar`, a QC step against a
+   possibly-uncalibrated pyranometer reading) was also NOT ported — this
+   project already trusts real measured/forecast irradiance elsewhere
+   (see "Validation methodology" above) rather than re-bounding it
+   against a theoretical clear-sky max.
+4. **Wind reference height: `wind_ms` used as-is, no height adjustment —
+   deferred, not silently ignored.** Liljegren's convective-coefficient
+   formulas assume wind is measured at `REF_HEIGHT=2.0m`; adjusting from
+   a different measurement height requires porting `est_wind_speed()`/
+   `stab_srdt()` (EPA stability-class wind-profile adjustment, ~150+
+   lines — a genuinely separate sub-task, unrelated to the core Tg/Tnwb
+   physics). **Decision (user, 2026-08-12): use `wind_ms` directly for
+   now, flag it as an approximation, defer the EPA stability-class
+   adjustment rather than dropping it.** Note this project's `wind_ms` is
+   *also* separately treated as a ~10m-ish reference-height reading
+   elsewhere (the unrelated `h_c`/SolarCal wind-speed conversion, via
+   `wind_z_ref_m`/`U_AVE`) — the two height assumptions (WBGT's implicit
+   2m vs. SolarCal's `Z_ref≈2.64m`) are NOT reconciled or shared; they're
+   independent approximations in independent subsystems. Do not assume
+   fixing one also fixes the other.
+
+**Verification performed**: no external reference dataset was available
+in-session (unlike the Lu-Romps/Google-feels-like/CIBSE checkpoints
+elsewhere in this file), so verification was limited to physical
+plausibility checks against known WBGT behavior patterns, run directly
+against `wbgt.lua`:
+- hot/sunny (35°C, 50%RH, 2m/s wind, 800/100 W/m² direct/diffuse, high
+  sun): `wbgt_c≈32.9°C` — in the real-world "extreme caution/black flag"
+  WBGT range for these conditions, plausible.
+- night (25°C, 70%RH, 1.5m/s, no solar): `wbgt_c≈21.9°C` — below Tair as
+  expected (wet-bulb depression, no solar load), plausible.
+- cool/overcast (15°C, 80%RH, 3m/s, low solar): `wbgt_c≈14.6°C` — close
+  to Tair, plausible for cool/humid/low-solar conditions.
+- hot/dry/windy (40°C, 20%RH, 5m/s, 900/50 W/m²): `wbgt_c≈29.8°C` — LOWER
+  than the hot/sunny case above despite higher air temp, driven by much
+  lower RH and higher wind (more evaporative cooling) — this is the
+  correct qualitative WBGT behavior (humidity-dominated, not
+  temperature-dominated) and a real sanity check that the humidity/wind
+  terms are doing something, not just the solar/globe term.
+**This is NOT equivalent to the Lu-Romps/CIBSE-style validation this
+project otherwise insists on** (no real external WBGT reference reading
+was matched against). If a real reference case becomes available (e.g. a
+published WBGT worked example, or a real weather-station/OSHA calculator
+comparison), re-run it against `wbgt_outdoor_c` and record the result
+here — this task should not be considered fully validated until that
+happens, only "physically sane and internally consistent."
+
+---
+
 ## SMALLER OPEN ITEM — ACH50-to-natural-ACH conversion
 
 **RESOLVED and IMPLEMENTED (2026-08-11), scoped down from the original
@@ -1252,13 +1372,13 @@ covered or genuinely out of scope.
 
 **Real, worth implementing:**
 
-1. **Snow ground albedo via `floor_reflectance`.** `solar_gain.delta_mrt`
-   already accepts a `floor_reflectance` param (default 0.2, generic
-   urban/outdoor ground — see the Oke/sky-view-factor era of this
-   session) but it's never threaded through `therefeel.lua`'s
+1. **Snow ground albedo via `floor_reflectance`: DONE (2026-08-12).**
+   `solar_gain.delta_mrt` already accepted a `floor_reflectance` param
+   (default 0.2, generic urban/outdoor ground — see the Oke/sky-view-factor
+   era of this session) but it was never threaded through `therefeel.lua`'s
    `compute()`. Fresh snow has albedo ~0.8–0.9 — a large, real
    difference in ground-reflected solar radiation that this project
-   currently can't represent at all. **Design finalized (2026-08-12):
+   previously couldn't represent at all. **Design finalized (2026-08-12):
    no separate `precipitation_type` param/enum.** Only `snow` vs.
    everything else would functionally matter for a fixed-category
    mapping, which is over-scoped API surface for a binary decision —
@@ -1272,17 +1392,35 @@ covered or genuinely out of scope.
    the caller decides the real value (full snow ≈0.8-0.9, partial/wintry
    mix somewhere lower, e.g. ~0.4-0.5) using their own knowledge of
    actual ground conditions, not a category string this project would
-   have to translate.
-2. **WBGT (Wet Bulb Globe Temperature) as a second output value.** Not
-   a physics improvement to `feels_like_c` (the underlying Lu-Romps
+   have to translate. **Implemented 2026-08-12:** threaded through
+   `M.solar_correction_c` → `M.outdoors_c` → `compute()` (all three
+   outdoor call sites: plain, windchill-applicable, windchill-noop) as
+   `params.solar_floor_reflectance`, outdoor-only, warns
+   `SOLARGAIN_FLOORREFLECT_IGNORED` on indoor/glasshouse calls (same
+   pattern as `solar_svv`/`wind_z_ref_m`). Verified end-to-end: at
+   temp_c=0/direct_wm2=500/diffuse_wm2=150/sun-up conditions,
+   `feels_like_c` moved 7.06°C (default 0.2) → 11.10°C (0.85, full
+   snow) — the wiring has real effect, not just param plumbing.
+2. **WBGT (Wet Bulb Globe Temperature) as a second output value: outdoor
+   variant DONE (2026-08-12), indoor deferred — see LIVE OPEN TASK #3.**
+   Not a physics improvement to `feels_like_c` (the underlying Lu-Romps
    vapor-pressure physics is already more direct/accurate than what
    WBGT uses internally) but a real, separate, standardized metric that
    OSHA/military/sports heat-safety guidelines specifically require by
    name — some of this project's civil-engineer-facing audience may
    need *that* number for compliance regardless of `feels_like_c`'s
-   quality. Scope not yet researched (real WBGT formula, indoor vs.
-   outdoor variants, whether it needs new inputs this project doesn't
-   already have).
+   quality. Full scope research (`wbgt.lua`'s header + LIVE OPEN TASK #3
+   have the details) found the real formula requires two independent,
+   uncoupled damped-fixed-point energy-balance solves (natural wet bulb
+   `Tnwb`, black globe `Tg`), faithfully ported from Liljegren et al.
+   (2008) via its widely-cited C reference port, cross-checked against
+   the primary paper and two other independent ports (R, Cython). Wired
+   into `therefeel.lua`'s outdoor states via `params.compute_wbgt=true`,
+   returning `wbgt_c` as a genuinely separate 5th return value (not
+   folded into `feels_like_c`). Verified against physically-sensible
+   test cases (hot/sunny, night, cool/overcast, hot/dry/windy — see LIVE
+   OPEN TASK #3 for the actual numbers and reasoning about why they're
+   plausible).
 
 **Real, but a genuinely bigger undertaking — not scoped for a quick
 session:**
