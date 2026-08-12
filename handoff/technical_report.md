@@ -10,22 +10,30 @@ location that implicitly assumes one fixed exposure scenario, typically an
 unshaded or lightly-shaded person outdoors. This conflates meaningfully
 different physical situations — a person in direct sun, a person in shade
 with airflow, a person indoors with or without ventilation, a person in a
-glazed structure — into one number, despite these situations producing
-substantially different physiological heat loads at identical air
-temperature and humidity. This report describes a five-state model
-(shaded outdoors, direct outdoors, shaded indoors, direct indoors, and
-glasshouse, the last split into sealed and passively-vented variants) built
-from published, cited physical and physiological formulas, validated where
-possible against independent reference data, with all remaining
-unvalidated constants explicitly identified rather than presented as
-settled. The project's guiding question was never "can this replicate a
-commercial feels-like number" — a black-box output is not a target worth
-matching, only a data point of unknown provenance — but "what actually
-has to be true, physically and physiologically, for a feels-like number
-to be trustworthy at all." Trustworthiness here means auditability: every
+glazed structure, a person in the rain — into one number, despite these
+situations producing substantially different physiological heat loads at
+identical air temperature and humidity. This report describes a
+five-state model (shaded outdoors, direct outdoors, shaded indoors, direct
+indoors, and glasshouse, the last split into sealed and passively-vented
+variants) built from published, cited physical and physiological formulas,
+validated where possible against independent reference data, with all
+remaining unvalidated constants explicitly identified rather than
+presented as settled. On top of the base model, two standardized
+secondary outputs are supported: Wet Bulb Globe Temperature (a separate,
+industry-standard heat-stress metric) and, for direct-sun outdoor
+exposure, an evaporative-cooling correction for rain. The project's
+guiding question was never "can this replicate a commercial feels-like
+number" — a black-box output is not a target worth matching, only a data
+point of unknown provenance — but "what actually has to be true,
+physically and physiologically, for a feels-like number to be
+trustworthy at all." Trustworthiness here means auditability: every
 component traces to a cited, checkable source, and every place the model
 falls short of that standard is named explicitly rather than smoothed
-over.
+over. Every documented bug in this project — including a real
+methodology error caught mid-implementation on the rain-cooling feature,
+described in Section 3.7 — was found by checking output against real
+external references, never by code review alone; that discipline is the
+project's actual methodology, more than any individual formula.
 
 ## 1. Motivation
 
@@ -68,17 +76,18 @@ the Lu & Romps model instead.
 ### 2.2 NWS Wind Chill
 
 Publicly documented, standard formula
-(`WC = 35.74 + 0.6215T − 35.75V^0.16 + 0.4275TV^0.16`). Originally not
-used in this model, since none of the five exposure states were built
-with the tropical use case's cold-weather range (≤10°C, ≤50°F) in mind.
-Since implemented as an opt-in (`params.windchill`) alternative to the
-heat index for outdoor states within that range — the heat index has no
+(`WC = 35.74 + 0.6215T − 35.75V^0.16 + 0.4275TV^0.16`). None of the five
+exposure states were built with a cold-weather use case in mind by
+default — implemented as an opt-in (`params.windchill`) alternative to
+the heat index for outdoor states, applied only within the formula's
+documented validity range (`temp_c ≤ 10°C`, `wind_ms ≥ 1.34 m/s`, falling
+back to the heat index with a warning outside it). The heat index has no
 wind term at all and just converges toward plain air temperature in the
 cold, which a real cold-weather comparison (a live AccuWeather RealFeel
-reading, -5°C actual / 13 km/h wind / RealFeel -9°C) showed clearly: this
-formula predicts -10.1°C for the same conditions, within ~1°C of the
-proprietary commercial figure, versus this project's heat-index-only
-output of -5.3°C for the same inputs.
+reading, -5°C actual / 13 km/h wind / RealFeel -9°C) showed clearly: the
+NWS formula predicts -10.1°C for the same conditions, within ~1°C of the
+proprietary commercial figure, versus the heat-index-only output of
+-5.3°C for the same inputs.
 
 ### 2.3 AccuWeather RealFeel, Google Weather feels-like
 
@@ -126,6 +135,16 @@ body surface area formula with a fixed reference body of 83.6 kg /
 thermoregulatory parameters (metabolic rate 180 W/m² per Steadman 1979,
 skin/clothing resistance terms, core temperature fixed at 310 K).
 
+A single, small, purely additive extension (2026-08-12, not part of the
+original port's own solve logic) exposes the solved-state surface
+temperature (`Tsurf`) as a return value — bare skin temperature in
+regions I/IV/V/VI, clothing surface temperature in regions II/III, core
+temperature in region VI (where the skin has thermally converged to core
+temperature, no separate gradient remains) — needed by the rain
+evaporative-cooling correction (Section 3.7). This does not change any
+solved value the original port produces; it only exposes an already-
+computed internal quantity.
+
 **Validation:** the port was checked against all six of Lu & Romps' own
 published reference test cases (`test.R`), spanning humidity 0–100% at
 300 K and 310 K. All six matched to a relative error on the order of
@@ -137,33 +156,66 @@ published reference test cases (`test.R`), spanning humidity 0–100% at
 algorithm (equation of time, solar declination via truncated Fourier
 series, hour angle, resulting solar zenith angle) — a well-established,
 non-iterative closed-form calculation, accurate to within roughly 0.01°
-for civil purposes. Used to compute `cos(zenith)`, clamped to zero below
-the horizon (no negative/night-side contribution).
+for civil purposes. Used to compute solar altitude and `cos(zenith)`,
+clamped to zero below the horizon (no negative/night-side contribution).
 
 ### 3.3 Outdoor states
 
 Both outdoor states share the base heat index (Section 3.1) as a
-foundation.
+foundation, with the solar correction (or a cold-weather alternative)
+added as a separate, additive term on top of it — the validated Lu-Romps
+solver is never modified by any of the corrections described below or in
+Sections 3.6–3.7; every one of them computes an independent adjustment
+and adds it to the base solve's output.
 
-**Shaded outdoors** adds a small, non-zero solar term: shade from an
-overhead structure (tree canopy, roof overhang) blocks high-angle direct
-beam radiation but does not block low-angle direct beam (morning/evening
-sun "sneaking under" the shade line) or diffuse sky radiation. This is
-modeled by weighting the direct-beam contribution by `(1 − cos(zenith))`
-(strongest at low sun angle, near zero at high angle) and the diffuse
-contribution independent of angle.
+**Solar correction.** An earlier version of this model used a guessed
+linear direct/diffuse irradiance-weighting scheme (`k_direct=0.09`,
+`k_diffuse=0.03`, damped by wind speed), tuned to a single external
+comparison point rather than derived. This was replaced (2026-08-10) by
+a faithful implementation of **ASHRAE Standard 55, Appendix C**'s
+projected-area-factor (`f_p`) SolarCal methodology, sourced from the
+open-source `pythermalcomfort` package (the standard text itself is
+paywalled). `f_p` gives the fraction of a standing or sitting person's
+body cross-section actually struck by direct-beam radiation as a
+function of the sun's position, converted to an effective mean radiant
+temperature increase (ΔMRT) via a real Stefan-Boltzmann radiative
+exchange, then mixed into an effective air temperature via ASHRAE's
+operative-temperature formula, `t_o = A·t_a + (1−A)·t_r`, where
+`A = h_c/(h_c+h_r)` (ASHRAE Fundamentals Ch. 9 Eq. 8) is itself computed
+from real, cited convective (`h_c`, Abouelhamd, Kuga & Ito 2024,
+validated 0.71–14.23 m/s) and radiative (`h_r`, ASHRAE Fundamentals Ch.
+9 Eq. 35, via a Fanger 1970/ISO 7730 clothing-surface-temperature
+fixed-point iteration) heat-transfer coefficients — neither is a stock
+constant. Replacing the guessed weighting also fixed a real bug: at low
+sun angles, the old linear scheme could compute a *shaded* person hotter
+than an *unshaded* one, which is physically backwards. `shaded_outdoors`
+now omits the direct-beam term from `f_p` entirely (an overhead shade
+structure blocks it, full stop) rather than using a complementary
+weight, which is the structural fix.
 
-**Direct outdoors** weights the direct-beam contribution by `cos(zenith)`
-directly (strongest at high sun angle, matching unshaded exposure
-intensity), plus the same diffuse term.
+**Sky view factor.** An optional real correction (Oke 1981's canyon-
+geometry formula, `psi_sky = cos(atan(2H/W))`) allows a caller to supply
+either a direct sky-view-factor value or building-height/street-width
+geometry, reducing the diffuse/reflected solar contribution
+independently of the binary shaded/direct choice — real dense-canyon
+geometry can drop sky view factor to 0.16–0.24, a substantial effect the
+binary shade flag alone does not capture.
 
-Both terms are damped by wind speed (`/(wind_ms + 10)`), reflecting that
-moving air strips the heated boundary layer from skin faster than still
-air. **The absolute magnitude of the direct/diffuse weighting constants
-(`k_direct = 0.09`, `k_diffuse = 0.03`) is not independently derived** —
-see Section 5 and the accompanying handoff document for the identified
-correct derivation path (ASHRAE 55 Appendix C projected area factor,
-`f_p`) and why it was not completed in this phase.
+**Wind chill** is an opt-in alternative computed entirely separately
+from the heat-index solve (Section 2.2), applied within its documented
+validity range.
+
+**Ground reflectance.** An optional override (`solar_floor_reflectance`,
+default 0.2, generic urban/outdoor ground) for the ground-reflected solar
+term inside the ΔMRT calculation — relevant for e.g. fresh snow cover
+(≈0.8–0.9).
+
+**Real, documented gap:** turbulence intensity's effect on `h_c` is not
+modeled — real pedestrian-wind literature shows this can cause `h_c` to
+be underestimated by 30-50%+, but the correction method found needs a
+turbulence length scale with no realistic data source for a general
+caller, so this remains a caller-suppliable fill-in-the-blank
+(`h_c_turbulence_factor`) rather than a derived correction.
 
 ### 3.4 Indoor states
 
@@ -173,25 +225,64 @@ much ambient wind speed translates to indoor airflow through cracked
 windows/doors).
 
 **Direct indoors** models room air temperature as the output of a
-first-order thermal lag system, driven by a sol-air temperature (a
-standard ASHRAE/building-physics concept: an equivalent outdoor air
-temperature that would produce the same wall heat gain as actual
-irradiance plus convection, `T_forcing = T_ambient + (α·I)/h`) integrated
-over a 12-hour history via forward Euler discretization, with a wall
-thermal time constant `τ` (default 8h, derived range 7–27h depending on
-boundary assumptions, never empirically calibrated) and an optional
-infiltration term pulling room air toward current outdoor ambient
-(default time constant 4h, likewise unvalidated), representing air
-exchange through non-airtight construction. A `worst_case` flag disables
-infiltration entirely, modeling a fully sealed room (hostel/hotel with
-fixed windows, no airflow path) where the only heat-loss route is slow
-wall conduction.
+thermal-lag system driven by a 12-hour ambient/irradiance history, via a
+standard ASHRAE/building-physics sol-air temperature concept (an
+equivalent outdoor air temperature that would produce the same wall heat
+gain as actual irradiance plus convection). Two interchangeable models
+compute the resulting lag:
 
-**Known limitation, actively being addressed (see handoff doc, live task
-#2):** this is a single lumped-capacitance node, not a spatially
-resolved model of the wall. A multi-layer finite-difference
-reformulation was started but is not yet validated on real (as opposed
-to constant-forcing) data — see Section 6.
+- **The default: a first-order lumped thermal-capacitance node**,
+  integrated over the 12-hour history via forward Euler discretization,
+  with a wall thermal time constant `τ` (default 8h, derived range
+  7–27h depending on boundary assumptions, never empirically calibrated)
+  and an optional infiltration term pulling room air toward current
+  outdoor ambient (default time constant 4h, likewise unvalidated). A
+  `worst_case_sealed_room` flag disables infiltration entirely, modeling
+  a fully sealed room (hostel/hotel with fixed windows, no airflow path)
+  where the only heat-loss route is slow wall conduction.
+- **An opt-in multi-layer finite-difference wall model** (`wall_fd.lua`,
+  `use_wall_fd=true`), whose closed-form thermal-impedance solution
+  traces back to **Stephenson (1957)**, NRC Canada Division of Building
+  Research Report No. 132, "Periodic Heat Flow in Walls and Roofs" — the
+  actual matrix method CIBSE's own published decrement-factor/time-lag
+  tables derive from. Verified against a real CIBSE reference
+  construction (220mm solid brick + 13mm dense plaster, Table 3.54:
+  `f=0.51, lag=6.2h`) to within ~6-7% (`f≈0.48` for this project's own
+  parameters). An earlier investigation concluded the lumped model's
+  layer profile looked "physically backwards" and that no homogeneous
+  material could match the CIBSE decrement factor at all — both
+  conclusions were later retracted after finding the actual root cause
+  was real decrement-delay physics (confirmed against an exact
+  closed-form analytical solution) and a missing square root in a
+  scratch reference calculation, respectively, not a genuine model
+  limitation.
+
+  **Default resolution:** as of 2026-08-11, `use_wall_fd` defaults to
+  `true` specifically when `worst_case_sealed_room=true`, and `false`
+  otherwise. This follows a documented lean, not a proof that one model
+  is strictly more correct: the lumped model has no amplitude-damping
+  mechanism at all, meaning its `worst_case_sealed_room` behavior rests
+  entirely on the already-flagged, unvalidated `τ` constant with no
+  physical check on how much the daily swing should actually be damped,
+  whereas `wall_fd`'s decrement-factor physics is checked against a real
+  reference. The two models can diverge by 10-20°C+ in this specific
+  combination — real-data tests found gaps this large, including on this
+  project's own cited Hamamatsu reference event — which is precisely the
+  case the lumped model's masking infiltration term normally hides. This
+  divergence is surfaced to a caller via an explicit warning
+  (`WALLFD_WORSTCASE_DIVERGENCE`) rather than resolved silently. Outside
+  the worst-case-sealed-room combination, the two models agree closely,
+  so the non-worst-case default is unchanged.
+
+**Real blower-door-driven infiltration:** as an alternative to guessing
+the infiltration time constant directly, `ach50` accepts a real
+blower-door test result (air changes per hour at 50 Pa pressure
+differential) and converts it via the LBL/Sherman divide-by-N rule
+(Sherman & Walker 2012, LBNL-5713E, `N=20` default) — a documented
+simplification of the fuller ASHRAE 136 climate/height/shielding-
+dependent method, whose own primary sources proved genuinely
+inaccessible without paid institutional access (real N varies 9.8–29.4
+by height/shielding/climate in the fuller method).
 
 ### 3.5 Glasshouse
 
@@ -229,7 +320,211 @@ conditions), a regime where the base thermoregulatory solver
 (Section 3.1) has no defined physiological answer, since human
 thermoregulation is not the relevant question at those temperatures. The
 model returns an explicit hazard flag rather than attempting to force a
-number through the solver.
+number through the solver by default; an explicit override
+(`forceEmitC`) allows an attempt anyway, distinctly flagged as outside
+the solver's validated range.
+
+### 3.6 Wet Bulb Globe Temperature
+
+WBGT is returned as a genuinely *separate* metric alongside
+`feels_like_c`, not folded into it — the underlying Lu-Romps physics
+(Section 3.1) is already more direct/accurate for the purpose
+`feels_like_c` serves, but WBGT is a specific, standardized number that
+OSHA, military, and sports heat-safety guidelines require by name
+regardless.
+
+**Outdoor WBGT** is a faithful port of **Liljegren, Carter, Amos & Craig
+(2008)**, "Modeling the Wet Bulb Globe Temperature Using Standard
+Meteorological Measurements," *Journal of Occupational and Environmental
+Hygiene* 5(10):645–655 — via its widely-used C reference port, cross-
+checked against the primary paper and two other independent ports (R:
+`anacv/HeatStress`; Cython: `PyWBGT`), with no formula/constant
+disagreements found among sources. The algorithm reduces to two
+independent 1D nonlinear energy-balance solves — black globe temperature
+(`Tg`) and natural wet-bulb temperature (`Tnwb`) — each solved via the
+same damped fixed-point (90/10 successive-substitution) iteration
+scheme, combined as `WBGT = 0.1·Tair + 0.2·Tg + 0.7·Tnwb`. This project's
+own real, separately-measured `direct_wm2`/`diffuse_wm2` split is used
+for the direct-beam fraction instead of Liljegren's own single-reading
+empirical estimator, a deliberate, better-input-data-justified
+deviation, consistent with the same deviation already made in the solar
+correction (Section 3.3).
+
+**Wind reference height.** Liljegren's convective-coefficient formulas
+assume wind is measured at a 2.0m reference height. The EPA-454/R-99-005
+("Meteorological Monitoring Guidance for Regulatory Modeling
+Applications," Feb 2000) power-law wind-height extrapolation (Sec 6.2.5)
+and Pasquill-Gifford stability classification via the "Solar Radiation/
+Delta-T" method (Sec 6.4.2, Bowen, Dewart & Chen 1983) were ported to
+correct for this when a caller's wind measurement was taken at a
+different height (default assumed 10m, this project's own documented
+assumption about `wind_ms` elsewhere). The actual EPA PDF was fetched and
+read directly to verify these tables against the primary source, per
+this project's validation discipline — this found and corrected a real
+transcription bug in the widely-copied C reference port's nighttime
+stability table (its 2.0–2.5 m/s wind-speed row wrongly duplicated the
+`<2.0 m/s` row's values instead of the EPA document's actual, distinct
+D/E stability-class values for that row).
+
+**Indoor WBGT** is a genuinely separate lineage — `WBGT = 0.7·Tnwb +
+0.3·Tg` (OSHA-confirmed; the "ISO 7243" attribution specifically is
+medium-confidence, since the standard's own text remains paywalled and
+unread) — since Liljegren's algorithm assumes open-sky/atmospheric
+radiative exchange that has no indoor analogue, and no physical globe
+thermometer exists indoors to measure `Tg` directly. Indoor `Tg` is
+instead derived from an assumed mean radiant temperature (defaulting to
+the resolved indoor air temperature, since this project has no separate
+indoor surface-temperature model) via a real, peer-reviewed globe
+heat-balance: **d'Ambrosio Alfano, Dell'Isola, Ficco, Palella & Riccio
+(2022)**, "Small globes and pocket heat stress meters for WBGT and PHS
+evaluations," *Building and Environment* 226:109781 — whose own
+controlled black-enclosure experiments showed the older ISO 7726/
+McIntyre convective coefficient underestimates radiative load by several
+°C at low air velocity (exactly this project's typical indoor case);
+this project uses the paper's own improved natural/forced convection
+coefficients instead (`max` of the two, per ISO 7726 practice), cross-
+checked independently via a literature-search assistant that arrived at
+the same combined-equation substitution unprompted. Indoor natural wet-
+bulb temperature reuses the outdoor algorithm's psychrometric (non-
+radiative) solve, since no ISO-7243-specific indoor radiative wet-bulb
+correction was found and the outdoor radiative term is built around
+sky/ground assumptions that do not apply indoors — a flagged, real
+simplification.
+
+**Validation status:** no external reference dataset was available for
+either variant (unlike the Lu-Romps/Google-feels-like/CIBSE checkpoints
+elsewhere in this report), so verification is limited to physical-
+plausibility checks against known WBGT behavior, e.g.: a hot/dry/windy
+case (40°C, 20% RH, 5 m/s, 900+50 W/m² direct/diffuse) correctly computes
+*lower* WBGT (≈29.8°C) than a hot/sunny/calmer case (35°C, 50% RH, 2 m/s,
+800+100 W/m²; ≈32.9°C) despite the former's higher air temperature —
+confirming the humidity/wind terms are actually driving the result, not
+just the solar/globe term. This is not equivalent to the project's
+usual external-reference validation bar and should not be treated as
+such.
+
+### 3.7 Rain evaporative cooling
+
+Rain wetting exposed skin adds an evaporative-cooling pathway independent
+of sweat — a mechanism, not merely a missing parameter, that nothing in
+the base model represents. Applies to direct-sun outdoor exposure only;
+shaded outdoor exposure is treated as fully sheltered by an assumed
+overhead umbrella (the same "shade blocks it" treatment already given to
+the direct solar beam, Section 3.3), sidestepping the need to model wind
+*direction*, which this project has no input for.
+
+**Physics synthesis.** No single published source covers this case
+directly; the implementation synthesizes two real, peer-reviewed papers
+plus a wind-incidence correction:
+
+- **Ji, Zhang, Ouyang, Cao & Tian (2026)**, "Hypothermia risk assessment
+  for a mountain marathon in extreme weather using a simplified
+  thermoregulation model," *International Journal of Thermal Sciences*
+  221:110471 — a cold-weather hypothermia model (built in direct
+  response to the 2021 Baiyin Mountain Marathon disaster) supplying the
+  rain-wetted-fraction concept: a mass balance between rain arriving and
+  water evaporating off the skin, used here at steady-state equilibrium
+  (no history/lag state carried between calls, since a thin water film's
+  equilibration timescale is short relative to this project's other
+  lagged models).
+- **Oh, Ooka, Nakano, Kikumoto, Ogawa & Choi (2020)**, "Development of
+  physiological human model considering mist wettedness for
+  mist-spraying environments," *Building and Environment* 180:106706 — an
+  experimentally-validated (65 human subjects, real skin-temperature
+  measurements) precedent treating mist droplets as an additional
+  evaporative surface competing with sweat for skin area. Supplies the
+  evaporative-flux formula (via the Lewis relation, `he=LR·hc`,
+  `LR=16.5 kPa⁻¹`) and, critically, the real combination rule for two
+  independent wetness sources — their own Eq. 34,
+  `A_mist/A_D=(1−ω_sk)·ω_mist`, confirmed to be algebraically identical
+  to the "union of independent probabilities" form that had only been a
+  plausible, uncited guess prior to finding this paper.
+- **Wind-driven rain incidence.** How much of a nominal, rain-gauge
+  vertical rainfall rate actually strikes a standing person, given wind
+  drives rain in at an angle, reuses a result independently derived by
+  two unrelated literatures landing on the same formula: the building-
+  physics "driving rain index" tradition (**Lacy, R. E. 1965/1977**,
+  formalized as **ISO 15927-3**; driving-rain coefficient
+  `κ=1/V_t`, Straube 1998's identity linking it to raindrop terminal
+  velocity) and an independently-derived pedestrian kinematic result
+  (**Ehrmann, S. & Blachowicz, T. (2011)**, "Walking or running in the
+  rain — a simple derivation of a general solution," *European Journal of
+  Physics* 32:355–361), which models a person as a cylinder split into
+  top (`A_H=π·r²`) and frontal (`A_v=2·h·r`) rain-catching areas. Terminal
+  velocity uses **Atlas, Srivastava & Sekhon (1973)**'s fit
+  (`V_t=9.65−10.3·exp(−0.6D)`) to **Gunn & Kinzer (1949)**'s real measured
+  terminal velocities, fed by a representative median drop diameter from
+  **Marshall & Palmer (1948)**'s raindrop-size distribution
+  (`Λ=4.1·R^−0.21`). A first-principles force-balance derivation (gravity
+  vs. drag, using the droplet's own cross-sectional area) was
+  investigated and deliberately rejected: real raindrops deform
+  (flatten) as they grow, which a constant-drag-coefficient rigid-sphere
+  model cannot capture without a Reynolds-number-dependent correction
+  that would trade one flagged guess for a different, comparably
+  uncertain one — the Atlas fit, being calibrated directly against real
+  measurements, is the better-validated shortcut. Cylinder body-geometry
+  constants (`r≈0.16m`, `h≈1.7m`, average standing adult) are a flagged,
+  fixed approximation, not derived from this project's own DuBois-
+  reference-body physics (Section 3.1), which represents a different
+  quantity.
+
+**A real methodology bug, caught and fixed mid-implementation.** An
+initial implementation converted rain's extra evaporative flux (`E_rain`,
+routinely hundreds of W/m² — a real, plausible magnitude for maximum
+evaporative capacity under wind, not itself the error) into a feels-like
+temperature correction via `ΔT=−E_rain/(h_c+h_r)`, by loose analogy to
+the solar correction's `(1−A)·ΔMRT` pattern (Section 3.3). This produced
+physically absurd results, verified directly: a ~26°C swing for a
+moderate 10mm/h rain event (41.6°C dropping to 15.9°C). The root cause:
+the solar correction does not actually perform a flux/coefficient
+division at all — it converts ERF (a flux) into ΔMRT (a real temperature
+quantity) via the *nonlinear* Stefan-Boltzmann relation first, and only
+*then* applies the *linear* operative-temperature mixing weight. The
+rain implementation skipped the nonlinear step and applied only the
+linear one directly to a raw flux, valid only as a small-perturbation
+approximation — evaporative flux is routinely not small in this sense.
+The fix: since rain's evaporation competes for the same vapor-pressure-
+deficit resource that relative humidity already governs in the base
+model, `E_rain` is instead converted into an equivalent DROP IN AMBIENT
+VAPOR PRESSURE, and the unmodified base heat-index solve (Section 3.1)
+is re-solved a second time at that adjusted humidity — the same "adjust
+an input, trust the already-validated solver" pattern this project uses
+elsewhere (`derive_indoor_rh`). Algebraically, since
+`E_rain=η·ω_rain·LR·h_c·(p_skin−p_a)`, dividing back out gives
+`ΔPa_equiv=η·ω_rain·(p_skin−p_a)` — exactly the fraction of the
+*original* vapor-pressure headroom rain's evaporation is using. This is
+inherently bounded (`η·ω_rain≤1`, so `ΔPa_equiv≤p_skin−p_a`): effective
+ambient vapor pressure can never be pushed below "as dry as the skin
+surface itself," structurally preventing the overshoot the earlier
+approach produced.
+
+**Physical-consistency safeguard.** Rain and sweat both evaporate into
+the same finite atmosphere — its vapor-carrying capacity does not care
+whether the water came from sweat glands or rain. The correction above
+self-limits somewhat as conditions approach saturation (`p_skin−p_a`
+itself shrinks toward zero), but as an additional, explicit safeguard
+the correction is suppressed entirely (not partially) in Steadman
+regions V/VI ("evaporative cooling capacity exhausted"), rather than
+risking double-counting cooling capacity the base solve has already
+determined the atmosphere cannot support. This is not a rare edge case
+for this project's own climate focus — hot, humid conditions and heavy
+rain routinely coincide in tropical (monsoon-pattern) climates, including
+the project's own Pekan, Malaysia reference point.
+
+**Verification, via the full `compute()` pipeline (not just the physics
+module standalone):** at 31.3°C/61% RH/3.7 m/s wind, 10mm/h rain cools
+the direct-outdoors result from 41.6°C to 35.8°C — a real, moderate
+magnitude, in sharp contrast with the buggy version's ~26°C swing.
+Heavier rain (30mm/h) produces the identical result, correctly
+saturating once the wetted fraction reaches its ceiling (evaporation-
+capacity-limited, not rain-supply-limited — excess water simply runs
+off, consistent with Ji et al.'s own framing). The same 10mm/h rain at
+10 m/s wind cools further, to 32.9°C, confirming the wind-driven
+incidence weighting has a real, correctly-signed effect. Very light rain
+(0.1mm/h) produces a negligible, proportional effect (41.1°C). A hot,
+already-humid case (38°C, 90% RH) with 10mm/h rain correctly lands in
+region VI and suppresses the correction entirely, firing an explicit
+warning rather than silently applying an unphysical result.
 
 ## 4. Validation
 
@@ -257,19 +552,18 @@ solver at the closely comparable condition of 38.0°C / 62% RH produced
 ### 4.3 External reference: commercial feels-like comparison
 
 At real recorded conditions for Pekan, Pahang, Malaysia (2026-08-09,
-13:00 local time: 31.3°C, 61% RH, 13.2 km/h wind, 808 W/m² shortwave
-radiation, sourced from Open-Meteo), this model's direct-outdoors state
-computed 39.9°C. A commercial weather application (Google Weather)
-reported an "excessive heat" daily summary implying a peak feels-like of
-approximately 41°C for the same location and date. Comparing this
-project's output at the actual peak-irradiance hour (13:00, matching
-the likely basis for a daily-peak summary rather than an arbitrary
-instant) rather than a later, cooler hour resolved an initial apparent
-~13°C discrepancy that had been caused by comparing a daily-summary
-figure against a non-peak instantaneous reading. The resolved comparison
-(39.9°C vs. ~41°C) represents roughly 3.5% agreement despite the two
-models using entirely independent weather data pipelines and
-methodologies.
+13:00 local time: 31.3°C, 61% RH, ~3.7 m/s wind, 808 W/m² shortwave
+radiation split 646.4/161.6 direct/diffuse, sourced from Open-Meteo),
+this model's direct-outdoors state currently computes **41.6°C**, using
+the real ASHRAE 55 SolarCal solar correction (Section 3.3). A commercial
+weather application (Google Weather) reported an "excessive heat" daily
+summary implying a peak feels-like of approximately 41°C for the same
+location and date. This is closer agreement than an earlier version of
+this project achieved with the same reference case using the previous,
+guessed direct/diffuse weighting constants (39.9°C) — the improvement is
+incidental to replacing a guess with real physics, not the goal of that
+change, but it is a real, checkable data point that the replacement did
+not make agreement worse.
 
 ### 4.4 External reference: real heatwave severity
 
@@ -302,36 +596,82 @@ real-world heatwave severity in two 2026 events:
   output, since no independent feels-like figure exists for this event
   to compare against directly.
 
-### 4.5 Known unvalidated components
+### 4.5 Wall model validation
 
-See the accompanying `citations.md` for full sourcing, and the
-accompanying `HANDOFF.md` for the two specific open derivation tasks.
-Summarized: the outdoor solar-correction weighting constants
-(`k_direct`, `k_diffuse`), the wall thermal time constant (`τ`), and the
-infiltration time constant are all currently hand-selected estimates,
-not independently derived or empirically calibrated. A multi-layer
-finite-difference reformulation of the wall model, intended to replace
-the single lumped time constant with a more physically resolved
-alternative, was attempted and found to produce a physically inverted
-temperature gradient when driven by real (non-constant) forcing data,
-despite passing a controlled constant-forcing validation test — this
-is documented as a known, currently-broken component, not presented as
-working.
+`wall_fd.lua`'s decrement-factor physics is checked against a real CIBSE
+reference construction (Table 3.54: 220mm solid brick + 13mm dense
+plaster, `f=0.51, lag=6.2h`) — this project's own parameters give
+`f≈0.48`, within ~6-7%. This is a smaller gap than an earlier
+(retracted) analysis believed, which had compared against a
+different, misidentified construction and separately made a units error
+in a scratch calculation, together producing an apparent ~3x
+discrepancy that was not real. Both errors were caught by re-deriving
+the comparison from the actual cited standard table entry rather than a
+remembered figure.
+
+### 4.6 Features without an external validation dataset
+
+Wet Bulb Globe Temperature (Section 3.6) and rain evaporative cooling
+(Section 3.7) both have no equivalent of the Lu-Romps test cases, the
+Google-feels-like comparison, or the CIBSE reference table to check
+against — no such published reference exists for either. This was
+confirmed directly during research for rain specifically: no major
+weather-agency "feels like" product (including the two used as checkpoints
+elsewhere in this report) includes a rain term at all, meaning this is
+not a gap this project has failed to fill so much as an area with no
+existing public reference to check against. Both features are validated
+instead by internal physical plausibility only (Sections 3.6, 3.7) — a
+real but weaker bar than the external-reference checks above, and
+explicitly named as such rather than presented at the same confidence
+level.
+
+### 4.7 Known unvalidated components
+
+See the accompanying `citations.md` for full sourcing and access notes,
+and `HANDOFF.md` for the complete decision history behind each item
+below. The wall thermal time constant and infiltration time constant
+(lumped indoor model), `indoor_wind_factor`, the 80/20 solar direct/
+diffuse fallback split, `solar_floor_reflectance`'s default, and
+`rain_gain.lua`'s cylinder body-geometry constants remain hand-selected
+estimates, explicitly flagged in-code, not independently derived or
+empirically calibrated. Two items formerly on this list — the outdoor
+solar-correction weighting constants and the wind-speed-to-operative-
+temperature weighting — have since been replaced by real derivations
+(Section 3.3).
 
 ## 5. Limitations
 
 - The base thermoregulatory model uses a single fixed reference body
   (83.6 kg, 1.69 m, per Fryar et al. 2018 US-average figures) throughout
   — not personalized to an individual user's body size, which the solar
-  exposure term in particular would benefit from (larger frontal/skin
-  area intercepts proportionally more direct radiation).
-- The outdoor solar correction does not yet use a validated
-  projected-area-factor methodology (ASHRAE 55 SolarCal); it uses a
-  linear irradiance-weighting approximation tuned to a single external
-  comparison point.
-- The indoor wall model is a single lumped thermal node; a spatially
-  resolved multi-layer alternative was attempted but is not validated
-  and should not be used in its current state.
+  exposure and rain-incidence terms in particular would benefit from
+  (larger frontal/skin area intercepts proportionally more direct
+  radiation or rain). `rain_gain.lua`'s cylinder-body constants for wind-
+  driven rain incidence share this same limitation.
+- The indoor lumped-node wall model has no amplitude-damping mechanism,
+  meaning its behavior under `worst_case_sealed_room` rests on an
+  unvalidated time constant with no physical check on plausible daily
+  swing — the finite-difference alternative addresses this but is
+  itself only opt-in-by-default in that specific combination
+  (Section 3.4).
+- Turbulence intensity's effect on convective heat transfer is a real,
+  documented gap this project has no self-contained formula to correct
+  — real pedestrian-wind literature shows ignoring it can underestimate
+  `h_c` by 30-50%+, but the correction needs data (a turbulence length
+  scale) with no realistic general-purpose source.
+- The ACH50-to-natural-infiltration conversion uses a single-default
+  simplification (`N=20`) rather than the full climate/height/shielding-
+  dependent method, after that method's primary sources proved
+  genuinely inaccessible without paid institutional access.
+- Neither WBGT variant nor the rain evaporative-cooling correction has
+  an external validation dataset to check against (Section 4.6) — both
+  are checked for physical plausibility only, a real but weaker
+  validation bar than the rest of the model.
+- Rain droplet/rainwater temperature has no citable simplification
+  anywhere found in this project's research; the implemented rain
+  correction works around this by operating entirely in vapor-pressure-
+  headroom terms, using the skin/ambient temperatures already available,
+  rather than needing the rain water's own temperature.
 - Aerosol/atmospheric-attenuation effects on irradiance (haze, seasonal
   biomass-burning smoke, particularly relevant to Southeast Asia) are
   explicitly out of scope for this version; the model relies on
@@ -345,6 +685,24 @@ working.
 
 ## 6. Status and next steps
 
-See `HANDOFF.md` for the two specific, scoped open tasks (outdoor solar
-weighting derivation; multi-layer wall model coupling fix) and full
-technical detail on what has and has not been verified for each.
+All items scoped for the project's "v3" milestone (a variable audit
+against a commercial weather product's full data field list) are
+complete: real solar-correction physics (Section 3.3), the finite-
+difference wall model (Section 3.4), Wet Bulb Globe Temperature outdoor
+and indoor variants plus the EPA wind-height adjustment (Section 3.6),
+and rain evaporative cooling (Section 3.7). One item from that original
+audit — rain's effect via a fundamentally different mechanism, cold-
+rain conductive heat loss to the skin (a hypothermia-risk concern
+distinct from the hot-weather evaporative-cooling case this project
+implements) — was scoped out as a genuinely separate, larger
+undertaking and remains unaddressed.
+
+Real, named remaining gaps, in rough order of how load-bearing they are
+to a caller's actual results: the turbulence-intensity correction to
+`h_c` (Section 5), the lumped indoor wall model's lack of an amplitude-
+damping mechanism relative to the finite-difference alternative
+(Section 3.4), and the absence of any external validation dataset for
+either WBGT variant or the rain correction (Section 4.6). See
+`HANDOFF.md` for the complete, chronological decision history behind
+every design choice referenced in this report, including paths
+investigated and rejected.
