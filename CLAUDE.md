@@ -24,7 +24,7 @@ no Lua needed at runtime). Requires `liblua5.4-dev`.
 ```bash
 # the live target — builds ./therefeel_ipc straight from the modular source
 lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
-  solar_position.lua solar_gain.lua wall_fd.lua wbgt.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
+  solar_position.lua solar_gain.lua wall_fd.lua wbgt.lua rain_gain.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
 
 # regenerates the (stale) legacy monolith from the multi-file modules
 ./build_monolith.sh
@@ -50,8 +50,10 @@ separate sync step.
   Wet Bulb Globe Temperature — outdoor variant faithfully ported from
   Liljegren et al. 2008, added 2026-08-12; indoor variant added the same
   day via a real, peer-reviewed globe heat-balance, see live task #3 —
-  wired into both outdoor and indoor states via `compute_wbgt`).
-- **`ipc_entry.lua` is the live CLI entry point**, built together with the seven
+  wired into both outdoor and indoor states via `compute_wbgt`), `rain_gain.lua`
+  (rain's evaporative-cooling effect on skin, direct_outdoors only — added
+  2026-08-12, see live task #4).
+- **`ipc_entry.lua` is the live CLI entry point**, built together with the eight
   modules above (see Build) into the `therefeel_ipc` binary. It is a normal
   `require()`-based module now, not a concatenation — there is nothing to
   hand-resync.
@@ -271,6 +273,34 @@ switch on it instead of matching prose:
   session's primary-source verification (direct PDF read, not just the
   widely-copied C port) found and corrected a real transcription bug in
   that C port's nighttime stability table — see `wbgt.lua`'s header.
+- `RAINGAIN_*` — `rain_rate_mmh`/`rain_effectiveness_factor`/
+  `rain_wind_terminal_velocity_ms` (rain's evaporative-cooling effect on
+  skin, `rain_gain.lua`, direct_outdoors only — see live task #4).
+  `RAINGAIN_WRONG_STATE_IGNORED` on indoor/glasshouse/shaded=true calls
+  (`rain_rate_mmh` valid only for location=outdoor, shaded=false).
+  `RAINGAIN_SHADED_IGNORED` specifically for `rain_rate_mmh` on
+  shaded_outdoors (an assumed umbrella/shade blocks rain the same way it
+  already blocks the direct solar beam — not a wrong-state misuse, a
+  deliberate "shade blocks it" architectural choice, same treatment as
+  solar's shaded/direct handling). `RAINGAIN_WINDCHILL_IGNORED`
+  (`rain_rate_mmh` given but `WINDCHILL_APPLIED` — rain's mechanism needs
+  `heat_index_c`'s region/skin-temperature solve, which the NWS wind
+  chill formula doesn't produce; cold-weather rain is a different,
+  unmodeled conductive/hypothermia-risk mechanism). `RAINGAIN_SATURATED_
+  IGNORED` (`rain_rate_mmh` given but region is V or VI — "evaporative
+  cooling capacity exhausted" — the correction is suppressed as a
+  physical-consistency safeguard: rain and sweat share the same finite
+  atmospheric vapor-carrying capacity, so applying rain's effect on top
+  of an already-saturated base solve would risk double-counting it; not
+  a rare edge case — this project's own validated tropical use case
+  routinely combines heat+humidity+rain). Rain's correction works by
+  computing an equivalent DROP IN AMBIENT VAPOR PRESSURE from the extra
+  evaporative flux rain provides, then re-solving `heat_index_c` at that
+  adjusted humidity — deliberately NOT a raw flux/coefficient temperature
+  conversion (an earlier attempt at that, by loose analogy to
+  `solar_correction_c`, produced physically absurd tens-of-degrees
+  swings) — see `rain_gain.lua`'s header and `therefeel.lua`'s
+  `rain_adjusted_rh` doc comment for the full reasoning.
 
 `region` is one of Steadman's (1979) six thermoregulatory regions (`I`-`VI`,
 or `N/A` for the solver's own zero-temperature edge case) from the underlying
@@ -441,3 +471,42 @@ which physical mechanism applies:
    defaults to 1013.25mb standard atmosphere) is a genuinely new input
    surface this project didn't have before — flagged as an approximation
    when omitted, same treatment as other guessed constants here.
+4. **`rain_gain.lua` (rain's evaporative-cooling effect on skin):
+   implemented and wired in (2026-08-12, live task #4).** direct_outdoors
+   only — shaded_outdoors gets no rain term at all (assumed umbrella
+   blocks it, same "shade blocks it" treatment as the direct solar beam).
+   Two-paper physics synthesis: Ji et al. 2026's rain-wetted-fraction
+   mass-balance ODE (used at steady-state equilibrium, no history/lag
+   state needed) plus Oh et al. 2020's experimentally-validated
+   mist-wettedness evaporative-flux formula and combination rule. Wind-
+   driven rain incidence weighting (how much of a nominal, gauge-measured
+   rainfall rate actually hits a standing person, given wind drives rain
+   in at an angle) reuses a real cross-validated result from two
+   independent literatures — building physics' driving-rain-index
+   tradition (Lacy 1965/1977, formalized as ISO 15927-3) and an
+   independently-derived pedestrian kinematic result (Ehrmann & Blachowicz
+   2011) — landing on the same formula. Terminal velocity uses the Atlas
+   et al. (1973) diameter-dependent fit (validated against Gunn & Kinzer
+   1949's real measurements) rather than a first-principles force balance
+   — researched directly and rejected: a constant-drag-coefficient force
+   balance doesn't reproduce real raindrop deformation effects and would
+   trade one guessed constant for a different, comparably uncertain one.
+   A real methodology bug was caught and fixed during implementation: an
+   initial version converted rain's evaporative flux into a temperature
+   correction via flux/(h_c+h_r), by loose (incorrect) analogy to
+   `solar_correction_c`'s pattern — this produced physically absurd
+   tens-of-degrees swings, since evaporative flux magnitudes are
+   comparable to strong solar irradiance and a naive linear coefficient
+   division amplifies that into nonsense. Corrected to convert rain's
+   extra evaporative flux into an equivalent drop in ambient vapor
+   pressure instead, then re-solve the unmodified `heat_index_c` at that
+   adjusted humidity — the same "adjust an input, trust the solver"
+   pattern as `derive_indoor_rh`, inherently bounded (can't push effective
+   humidity below "as dry as the skin surface itself") rather than an
+   unbounded linear extrapolation. A region-gated physical-consistency
+   safeguard (regions V/VI get no correction) guards against double-
+   counting rain's and sweat's shared, finite atmospheric evaporative
+   capacity — not a rare edge case given this project's own validated
+   tropical (Pekan, Malaysia) reference use case. Full citation trail,
+   confidence notes, and the rejected-approach record in `rain_gain.lua`'s
+   header and `handoff/HANDOFF.md`'s LIVE OPEN TASK #4.

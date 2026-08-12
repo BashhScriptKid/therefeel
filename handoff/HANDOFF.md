@@ -1632,15 +1632,16 @@ covered or genuinely out of scope.
 **Real, but a genuinely bigger undertaking — not scoped for a quick
 session:**
 
-3. **Rain's evaporative-cooling effect on skin.** Not a missing
-   parameter, a missing *mechanism* — wet skin from rain cools via
-   evaporation independent of sweat, and nothing in the current model
-   represents this. **Research started (2026-08-12, third follow-up
-   session) — NOT implemented, this is a scoping/citation record only.**
-   Precipitation type (see item 1) would also be the trigger signal for
-   this if it's ever built.
+3. **Rain's evaporative-cooling effect on skin: DONE (2026-08-12, fourth
+   follow-up session) — see LIVE OPEN TASK #4.** Not a missing parameter,
+   a missing *mechanism* — wet skin from rain cools via evaporation
+   independent of sweat, and nothing in the model represented this before
+   this session.
+   Precipitation type (see item 1) doubles as the trigger signal for this
+   mechanism (`rain_rate_mmh`).
 
-   **Research record.** Two real, peer-reviewed papers were found and
+   **Research record** (background for the implementation in LIVE OPEN
+   TASK #4 below). Two real, peer-reviewed papers were found and
    read in full (PDFs supplied by the user via institutional access,
    same pattern as the indoor-WBGT citation chase), and are genuinely
    complementary rather than competing:
@@ -1795,6 +1796,158 @@ actual stated audience (civil engineers, per the ACH50/WBGT/
 worst-case-sealed-room work), that's a real gap, not just polish, but
 it belongs after v3 specifically so it documents the real final API
 surface once, not twice.
+
+---
+
+## LIVE OPEN TASK #4 — Rain evaporative cooling: implemented (2026-08-12, fourth follow-up session)
+
+**Full pipeline implemented and wired in.** New file `rain_gain.lua`
+(the physics), plus targeted additions to `heatindex_extended.lua`
+(exposing the real solved surface temperature, `Tsurf`) and `wbgt.lua`
+(exposing its existing latent-heat formula for reuse). Wired into
+`therefeel.lua`'s `direct_outdoors` state only via the new
+`params.rain_rate_mmh` (required to trigger), `params.
+rain_effectiveness_factor` (optional, default 1.0), and `params.
+rain_wind_terminal_velocity_ms` (optional override) — see `CLAUDE.md`'s
+`RAINGAIN_*` warnings entry and `rain_gain.lua`'s own header for the
+full citation trail (Ji et al. 2026 + Oh et al. 2020's two-paper
+synthesis, plus the wind-driven-rain-incidence and terminal-velocity
+research recorded above). This section is the *implementation* record —
+what changed from the design plan and why, plus a real methodology bug
+caught and fixed along the way.
+
+**Scope decision confirmed during implementation**: `shaded_outdoors`
+gets no rain term at all (assumed umbrella/shade blocks it) — same
+"shade blocks it" treatment CLAUDE.md already documents for the direct
+solar beam, not a partial weighting. This sidesteps needing wind
+*direction* data (relative to the shade and body) this project doesn't
+have, same limitation as SHARP being fixed at 0 for solar.
+
+**Real code changes, small and targeted (not solver redesigns):**
+- `heatindex_extended.lua`'s `find_eqvar` now also returns `Tsurf` (the
+  body's outermost surface temperature in the solved state — bare skin
+  `Ts` in regions I/IV/V/VI, clothing surface `Tf` in regions II/III,
+  core temp `Tc_const` in region VI where skin has heated to core temp).
+  Threaded up through `heatindex_kelvin`/`heatindex_c` as a 3rd return
+  value. Purely additive — the original verbatim-ported solve logic is
+  completely untouched.
+- `wbgt.lua`'s existing (already-cited, Van Wylen & Sonntag) latent-heat
+  formula, previously a local `evap()` helper, exposed as
+  `M.evap_j_per_kg` for reuse — same precedent as `heatindex_extended.
+  lua`'s `M.pvstar_c`.
+- `therefeel.lua`'s `solar_correction_c` now also returns `h_c`/`h_r`
+  (previously discarded internally) so rain's correction can reuse the
+  same convective/radiative coefficients rather than recomputing them.
+
+**A real methodology bug was found and fixed during implementation, not
+just a units typo — worth recording so it isn't repeated.** The design
+plan's own physical-consistency section had already flagged a *related*
+risk (double-counting rain's and sweat's shared evaporative capacity,
+addressed via the region V/VI gate below) but the actual bug was
+different and more fundamental: the first implementation converted
+rain's evaporative flux (`E_rain`, routinely hundreds of W/m² — a real,
+plausible magnitude for maximum evaporative capacity under wind, not
+itself wrong) into a feels-like temperature correction via
+`ΔT=-E_rain/(h_c+h_r)`, by loose analogy to `solar_correction_c`'s
+`(1-A)*dmrt` pattern. This produced physically absurd results verified
+directly (41.6°C dropping to 15.9°C for 10mm/h rain — a ~26°C swing).
+Root cause: `solar_correction_c` does NOT actually do a flux/coefficient
+division — it converts ERF (a flux) into ΔMRT (a real temperature
+quantity) via the *nonlinear* Stefan-Boltzmann relation first, and only
+*then* applies a *linear* mixing weight `(1-A)`. The rain implementation
+skipped the equivalent nonlinear step and applied only the linear one
+directly to a raw flux, which is only a valid approximation for small
+fluxes relative to the system's heat balance — evaporative flux
+routinely isn't small in this sense. **User's framing, verbatim, is the
+right lesson for future work on this project**: "I just asked to copy
+the idea, not the algorithm verbatim... both comes from sky but
+different kind of cast" — i.e. reuse the *pattern* (convert a flux into
+a real, bounded physical quantity via already-trusted physics, then
+mix), not the literal formula, since different physical mechanisms need
+different real-physics translations.
+
+**The fix**: rain's evaporative flux doesn't have a radiative-temperature
+analog to borrow, but it DOES compete for the same vapor-pressure-deficit
+resource that relative humidity already governs in the base Lu-Romps
+model. So `rain_adjusted_rh` (the actual implemented function, replacing
+the originally-planned `rain_correction_c`) converts `E_rain` into an
+equivalent DROP IN AMBIENT VAPOR PRESSURE, then calls the completely
+unmodified `heat_index_c` a second time at that adjusted humidity — the
+same "adjust an input, trust the already-validated solver" pattern this
+project already uses for `derive_indoor_rh`. Algebraically clean: since
+`E_rain=eta*omega_rain*LR*h_c*(p_skin-p_a)`, dividing back out gives
+`dPa_equiv=eta*omega_rain*(p_skin-p_a)` — exactly the fraction of the
+*original* vapor-pressure headroom rain's evaporation is using. This is
+inherently bounded (`eta*omega_rain<=1`, so `dPa_equiv<=p_skin-p_a`) —
+effective ambient vapor pressure can never be pushed below "as dry as
+the skin surface itself," structurally preventing the overshoot the
+flux/coefficient approach produced. It also self-limits near Region
+V/VI saturation without needing the discrete gate to do all the work:
+`(p_skin-p_a)` itself shrinks toward zero as saturation is approached.
+
+**Physical-consistency safeguard, as planned, resolved as region-gated
+(not the fuller `omega_sk_effective` derivation)**: regions V/VI get
+`rh` returned unchanged (no correction at all) — rain and sweat both
+evaporate into the same finite atmosphere; letting rain's flux draw
+down effective RH on top of an already-saturated base solve would still
+risk double-counting that shared capacity even with the self-limiting
+behavior above providing some protection. Confirmed via direct testing:
+a hot+humid+rain case (38°C/90%RH/10mm/h) correctly lands in region VI
+and fires `RAINGAIN_SATURATED_IGNORED` rather than silently applying an
+unphysical correction.
+
+**Verification performed** (via `therefeel.lua`'s `compute()`, the real
+per-state wiring, not just the physics module standalone):
+- 31.3°C/61%RH/3.7m/s wind + 10mm/h rain: 41.6°C → 35.8°C (5.8°C
+  cooling) — a real, moderate, physically plausible magnitude (contrast
+  with the ~26°C swing the buggy first version produced).
+- 30mm/h rain gives the *same* result as 10mm/h — correctly saturates
+  once `omega_rain` hits its ceiling (evaporation-capacity-limited, not
+  rain-supply-limited; excess water simply runs off per Ji et al.'s own
+  framing).
+- Same 10mm/h rain at 10m/s wind (vs. 3.7m/s): 32.9°C, cooler than the
+  lower-wind case — confirms the wind-driven incidence weighting has a
+  real, correctly-signed effect.
+- Very light rain (0.1mm/h): 41.1°C, barely different from the 41.6°C
+  no-rain baseline — proportional response, not a step function.
+- `shaded=true` with the same rain: bit-for-bit identical to no-rain —
+  confirms the umbrella assumption is a true no-op, not a partial
+  weighting.
+- Baseline (no `rain_rate_mmh` at all): bit-for-bit identical to the
+  pre-this-session value — zero behavior change for existing callers,
+  including with `compute_wbgt=true` alongside it.
+- `WINDCHILL_APPLIED` + `rain_rate_mmh` given: rain has no effect (wind
+  chill doesn't produce a region/skin-temperature solve for rain to hook
+  into), correctly warns `RAINGAIN_WINDCHILL_IGNORED` rather than
+  silently doing nothing.
+- `location=indoor` + `rain_rate_mmh`: correctly warns
+  `RAINGAIN_WRONG_STATE_IGNORED`.
+- CLI path (`ipc_entry.lua`) verified end-to-end with `-rain_rate_mmh`.
+- `wall_fd_test.lua`: same pre-existing, unrelated `PASS=false` as
+  every other session this year — confirmed no new regression.
+
+**Genuinely still open, not resolved by this implementation:**
+- Rain droplet/rainwater temperature (`rain_temp_c`, originally planned
+  as a new param) was NOT actually added — the implemented formula
+  doesn't need it (it works entirely in vapor-pressure-headroom terms
+  via the skin/ambient temperatures already available, not the rain
+  water's own temperature). If a future refinement needs the rain
+  water's actual temperature specifically (e.g. a more literal Ji-et-
+  al-style convective term), this remains unsourced — no citable
+  simplification was found anywhere in this research thread.
+- `Tsurf_c` used for `E_rain`'s inputs is the TRUE (pre-rain) solved
+  surface temperature, not re-solved self-consistently at the rain-
+  adjusted equilibrium — a flagged, simpler approximation, not a full
+  fixed-point solve.
+- No real-world validation dataset exists for a rain-adjusted feels-like
+  temperature the way this project validates other features (no
+  Lu-Romps-style published test case, no weather-agency badge to compare
+  against) — validation here is limited to the physical-plausibility
+  checks above, same caveat as WBGT and the wind-height adjustment.
+- The `A_H`/`A_v` cylinder body-geometry constants (`r≈0.16m`,
+  `h≈1.7m`) are a flagged, fixed approximation, not derived from this
+  project's own DuBois-reference-body physics (a different quantity,
+  per the original design plan's own note).
 
 ---
 

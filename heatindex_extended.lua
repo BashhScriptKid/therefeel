@@ -189,12 +189,20 @@ local function find_eqvar(Ta, RH)
 
   local eqvar_name
   local Rf
+  -- Tsurf: the body's outermost surface temperature (K) in the solved
+  -- physiological state -- NOT part of the original verbatim port, added
+  -- (2026-08-12) so a caller (rain evaporative cooling) can know what
+  -- surface rain would actually contact: bare skin Ts in regions I/IV/V/VI,
+  -- clothing surface Tf in regions II/III (clothed), core temp Tc_const in
+  -- region VI (skin has heated to core temp, no separate gradient left).
+  local Tsurf
 
   if flux1 <= 0.0 then
     -- region I
     eqvar_name = "phi"
     phi = 1.0 - (Qmet - Qv(Ta, Pa)) * Rs / (Tc_const - Ts)
     Rf = math.huge
+    Tsurf = Ts
   elseif flux2 <= 0.0 then
     -- region II & III
     eqvar_name = "Rf"
@@ -205,6 +213,7 @@ local function find_eqvar(Ta, RH)
         - (Tc_const - Ts_bar) / Rs
     end, Ta, Ts_bar, tol, maxIter)
     Rf = Ra_bar(Tf, Ta) * (Ts_bar - Tf) / (Tf - Ta)
+    Tsurf = Tf
   else
     -- regions IV, V, VI
     Rf = 0.0
@@ -225,15 +234,17 @@ local function find_eqvar(Ta, RH)
         Rs = (Tc_const - Ts) / (Qmet - Qv(Ta, Pa))
         eqvar_name = "Rs*"
       end
+      Tsurf = Ts
     else
       -- region VI
       Rs = 0.0
       eqvar_name = "dTcdt"
       dTcdt = (1.0 / Ccap) * flux3
+      Tsurf = Tc_const
     end
   end
 
-  return { name = eqvar_name, phi = phi, Rf = Rf, Rs = Rs, dTcdt = dTcdt }
+  return { name = eqvar_name, phi = phi, Rf = Rf, Rs = Rs, dTcdt = dTcdt, Tsurf = Tsurf }
 end
 
 -- Given the equivalent variable, find the Heat Index temperature (K)
@@ -263,11 +274,16 @@ end
   Ta: air temperature in Kelvin
   RH: relative humidity, 0-1
 
-  Returns: heat index in Kelvin, and the physiological region label (string)
+  Returns: heat index in Kelvin, the physiological region label (string),
+  and Tsurf (K) -- the body's outermost surface temperature in the REAL
+  physiological state at the actual (Ta, RH) given (not the hypothetical
+  standardized-humidity equivalent-temperature state find_T solves for
+  internally) -- see find_eqvar's Tsurf comment. Added for rain
+  evaporative cooling; not part of the original verbatim port.
 ]]
 function H.heatindex_kelvin(Ta, RH)
   if Ta == 0.0 then
-    return 0.0, "N/A"
+    return 0.0, "N/A", nil
   end
 
   local eqvars = find_eqvar(Ta, RH)
@@ -283,7 +299,7 @@ function H.heatindex_kelvin(Ta, RH)
   end
 
   local T, region = find_T(eqvars.name, eqvar_value)
-  return T, region
+  return T, region, eqvars.Tsurf
 end
 
 -- ============================================================
@@ -296,13 +312,15 @@ end
   temp_c: air temperature in Celsius
   rh_percent: relative humidity, 0-100
 
-  Returns: extended heat index in Celsius, and region label
+  Returns: extended heat index in Celsius, region label, and Tsurf_c (deg
+  C, the real solved surface temperature -- see heatindex_kelvin's doc
+  comment; nil only in the Ta==0 edge case)
 ]]
 function H.heatindex_c(temp_c, rh_percent)
   local Ta = temp_c + 273.15
   local RH = rh_percent / 100.0
-  local T_k, region = H.heatindex_kelvin(Ta, RH)
-  return T_k - 273.15, region
+  local T_k, region, Tsurf_k = H.heatindex_kelvin(Ta, RH)
+  return T_k - 273.15, region, Tsurf_k and (Tsurf_k - 273.15)
 end
 
 --[[

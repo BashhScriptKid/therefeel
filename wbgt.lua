@@ -574,4 +574,17 @@ function M.wbgt_outdoor_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, cza, pre
   return 0.1 * temp_c + 0.2 * tg + 0.7 * tnwb
 end
 
+--[[
+  M.evap_j_per_kg(tair_k)
+
+  Public wrapper around the internal Van Wylen & Sonntag latent-heat-of-
+  vaporization fit (see evap() above) -- exposed (2026-08-12) so other
+  modules (rain_gain.lua's evaporative-cooling physics) can reuse the same
+  cited formula rather than introducing a second, inconsistent one. Same
+  precedent as heatindex_extended.lua's M.pvstar_c.
+]]
+function M.evap_j_per_kg(tair_k)
+  return evap(tair_k)
+end
+
 return M

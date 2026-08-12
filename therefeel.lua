@@ -152,6 +152,7 @@ end
 local solar_position = require("solar_position")
 local solar_gain = require("solar_gain")
 local wbgt = require("wbgt")
+local rain_gain = require("rain_gain")
 
 --[[
   solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg,
@@ -197,6 +198,11 @@ local wbgt = require("wbgt")
   weighting, not curve-fit) -- see solar_correction_c's body for the h_c/
   h_r sourcing (handoff/citations.md has the full derivation; both h_c
   and h_r are now real formulas, resolved 2026-08-11).
+
+  Returns: the effective temperature increment (deg C, see above), plus
+  h_c and h_r (W/(m^2*K), 2026-08-12) as 2nd/3rd return values -- exposed
+  so rain_correction_c can reuse the same convective/radiative
+  coefficients rather than recomputing them a second time.
 ]]
 function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance)
   local include_direct = not shaded
@@ -263,12 +269,124 @@ function M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude
 
   local A = h_c / (h_c + h_r)
 
-  return (1.0 - A) * dmrt
+  return (1.0 - A) * dmrt, h_c, h_r
 end
 
-function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance)
-  local base, region = M.heat_index_c(temp_c, rh)
-  local solar = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance)
+--[[
+  rain_adjusted_rh(temp_c, rh, wind_ms, Tsurf_c, region, h_c,
+                    rain_rate_mmh, rain_effectiveness_factor,
+                    rain_wind_terminal_velocity_ms)
+
+  Rain's evaporative-cooling effect on skin -- see rain_gain.lua's header
+  for the full two-paper-plus-wind-geometry citation trail. direct_outdoors
+  only (see M.compute's doc comment for why shaded_outdoors is excluded --
+  an assumed umbrella/shade blocks rain the same way it already blocks the
+  direct solar beam).
+
+  DELIBERATELY does NOT convert rain's extra evaporative flux into a raw
+  temperature delta via flux/(h_c+h_r) -- that's the wrong physical
+  channel (h_c+h_r is a SENSIBLE-heat/radiative coefficient; a first
+  attempt at this used it anyway, by loose analogy to solar_correction_c,
+  and produced absurd tens-of-degrees swings, since evaporative flux
+  routinely reaches magnitudes comparable to strong solar irradiance and
+  a naive linear division amplifies that into nonsense). The correct
+  analog to "copy" from solar_correction_c isn't its specific formula --
+  it's the PATTERN of converting a flux into a real, bounded physical
+  quantity via an already-trusted piece of physics (solar uses the
+  Stefan-Boltzmann relation to get an equivalent MRT; rain has no
+  radiative-temperature analog, but it DOES compete for the same
+  vapor-pressure-deficit resource RH already governs in the base model).
+  So: convert E_rain into an equivalent DROP IN AMBIENT VAPOR PRESSURE,
+  and let heat_index_c's own unmodified, already-validated solver do the
+  actual nonlinear translation into feels_like_c -- same "adjust an
+  input, trust the solver" pattern as derive_indoor_rh elsewhere in this
+  file. Algebraically: since E_rain=eta*omega_rain*LR*h_c*(p_skin-p_a),
+  dividing back out gives dPa_equiv=eta*omega_rain*(p_skin-p_a) -- exactly
+  the fraction of the ORIGINAL vapor-pressure headroom rain's evaporation
+  is using. This is inherently bounded (eta*omega_rain<=1, so
+  dPa_equiv<=p_skin-p_a) -- effective ambient vapor pressure can never be
+  pushed below "as dry as the skin surface itself," so this can't
+  overshoot the way the flux/coefficient approach did. It also self-limits
+  near Region V/VI saturation without needing a discrete gate to do all
+  the work: (p_skin-p_a) itself shrinks toward zero as saturation is
+  approached, so dPa_equiv shrinks too.
+
+  temp_c, rh, wind_ms: same as the rest of this project.
+  Tsurf_c: the REAL solved skin/surface temperature at the TRUE (pre-rain)
+    conditions -- heatindex_extended.lua's 3rd heatindex_c return value
+    (2026-08-12). Used as-is (not re-solved at the rain-adjusted RH) --
+    a flagged, simpler approximation than a fully self-consistent
+    fixed-point re-solve.
+  region: heatindex_extended.lua's region label -- used for the physical-
+    consistency safeguard (see below), on top of the self-limiting
+    behavior described above.
+  h_c: from solar_correction_c's 2nd return value -- reused rather than
+    recomputed.
+  rain_rate_mmh: nominal (gauge, vertical) rainfall rate, mm/h. nil or <=0
+    means no rain -- returns rh unchanged (zero behavior change).
+  rain_effectiveness_factor: optional, defaults to 1.0 -- see M.compute's
+    doc comment.
+  rain_wind_terminal_velocity_ms: optional override for
+    rain_gain.terminal_velocity_ms's computed value -- see M.compute's doc
+    comment.
+
+  Physical-consistency safeguard: regions V/VI ("evaporative cooling
+  capacity exhausted" per heatindex_extended.lua's own region label) get
+  rh returned UNCHANGED, not a partial adjustment -- rain and sweat both
+  evaporate into the same finite atmosphere; letting rain's flux draw down
+  effective RH on top of an already-saturated base solve would still risk
+  double-counting that shared capacity even with the self-limiting
+  behavior above providing some protection. See rain_gain.lua's header for
+  the full reasoning (this project's own validated Pekan-Malaysia-style
+  tropical use case routinely combines heat+humidity+rain, so this isn't
+  a rare edge case to hand-wave away).
+
+  Returns effective_rh (0-100, <= the input rh; equals rh unchanged if no
+  rain or in regions V/VI) -- feed this into heat_index_c in place of the
+  true rh.
+]]
+function M.rain_adjusted_rh(temp_c, rh, wind_ms, Tsurf_c, region, h_c,
+    rain_rate_mmh, rain_effectiveness_factor, rain_wind_terminal_velocity_ms)
+  if rain_rate_mmh == nil or rain_rate_mmh <= 0.0 then
+    return rh
+  end
+  if region == "V" or region == "VI" then
+    return rh
+  end
+
+  local eta_rain = rain_effectiveness_factor or 1.0
+  local v_t = rain_wind_terminal_velocity_ms or rain_gain.terminal_velocity_ms(rain_rate_mmh)
+  local effective_rain_mmh = rain_gain.effective_rain_intensity_mmh(rain_rate_mmh, wind_ms, v_t)
+
+  local p_a_kpa = (rh / 100.0) * heatindex_ext.pvstar_c(temp_c) / 1000.0
+  local p_skin_kpa = heatindex_ext.pvstar_c(Tsurf_c) / 1000.0
+  local e_max = rain_gain.max_evaporative_flux_wm2(h_c, p_skin_kpa, p_a_kpa)
+
+  local latent_heat = wbgt.evap_j_per_kg(Tsurf_c + 273.15)
+  local omega_rain = rain_gain.rain_wetted_fraction(effective_rain_mmh, e_max, latent_heat)
+
+  local dPa_equiv_kpa = eta_rain * omega_rain * (p_skin_kpa - p_a_kpa)
+  local effective_pa_kpa = math.max(0.0, p_a_kpa - dPa_equiv_kpa)
+  local pvstar_ta_kpa = heatindex_ext.pvstar_c(temp_c) / 1000.0
+  return math.min(rh, 100.0 * effective_pa_kpa / pvstar_ta_kpa)
+end
+
+function M.outdoors_c(temp_c, rh, wind_ms, direct_wm2, diffuse_wm2, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance,
+    rain_rate_mmh, rain_effectiveness_factor, rain_wind_terminal_velocity_ms)
+  local base, region, Tsurf_c = M.heat_index_c(temp_c, rh)
+  local solar, h_c = M.solar_correction_c(temp_c, direct_wm2, diffuse_wm2, wind_ms, altitude_deg, shaded, solar_asw, solar_posture, solar_svv, wind_z_ref_m, h_c_turbulence_factor, solar_floor_reflectance)
+
+  if not shaded and rain_rate_mmh ~= nil then
+    -- shaded_outdoors gets no rain term at all -- an assumed umbrella/shade
+    -- blocks it the same way it already blocks the direct solar beam (see
+    -- rain_adjusted_rh's doc comment).
+    local effective_rh = M.rain_adjusted_rh(temp_c, rh, wind_ms, Tsurf_c, region, h_c,
+      rain_rate_mmh, rain_effectiveness_factor, rain_wind_terminal_velocity_ms)
+    if effective_rh ~= rh then
+      base, region = M.heat_index_c(temp_c, effective_rh)
+    end
+  end
+
   return base + solar, region
 end
 
@@ -688,6 +806,44 @@ local wall_fd = require("wall_fd")
                                                -- classification for the wind-height power-law
                                                -- exponent table (EPA-454/R-99-005 Table 6-2).
                                                -- Defaults to false (rural) if omitted.
+    rain_rate_mmh    = <mm/h, optional>       -- direct_outdoors only (location=outdoor,
+                                               -- shaded=false): nominal (gauge, vertical)
+                                               -- rainfall rate. Triggers rain's evaporative-
+                                               -- cooling effect on skin (rain_gain.lua) as a
+                                               -- SEPARATE additive correction to feels_like_c
+                                               -- (not a new return value, unlike wbgt_c) --
+                                               -- see rain_gain.lua's header for the full
+                                               -- two-paper-plus-wind-geometry citation trail.
+                                               -- Omitted -> zero behavior change. shaded_outdoors
+                                               -- gets no rain term at all (assumed umbrella
+                                               -- blocks it, same treatment as the direct solar
+                                               -- beam) -- warns RAINGAIN_SHADED_IGNORED if given
+                                               -- there. Suppressed (RAINGAIN_SATURATED_IGNORED)
+                                               -- in regions V/VI as a physical-consistency
+                                               -- safeguard -- rain and sweat share the same
+                                               -- finite atmospheric vapor-carrying capacity, so
+                                               -- naively adding rain's flux on top of an
+                                               -- already-saturated base solve would double-count
+                                               -- it. No effect when WINDCHILL_APPLIED (warns
+                                               -- RAINGAIN_WINDCHILL_IGNORED) -- cold-weather rain
+                                               -- is a different, unmodeled mechanism (conductive
+                                               -- heat loss to rainwater, a hypothermia-risk
+                                               -- concern, not evaporative cooling in heat).
+    rain_effectiveness_factor = <0-1+, optional>, -- direct_outdoors only: caller-suppliable
+                                               -- correction for rain-catching-area effectiveness
+                                               -- (Oh et al. 2020's eta_mist equivalent -- their
+                                               -- 0.34-0.72 was calibrated for side-sprayed mist
+                                               -- specifically and does NOT transfer to rain's
+                                               -- overhead delivery geometry). Defaults to 1.0
+                                               -- (no correction, full assumed coverage) if
+                                               -- omitted -- flagged as unvalidated-for-rain,
+                                               -- same shape as h_c_turbulence_factor.
+    rain_wind_terminal_velocity_ms = <m/s, optional>, -- direct_outdoors only: overrides the
+                                               -- computed raindrop terminal velocity (Atlas et
+                                               -- al. 1973, fed by a Marshall-Palmer median-
+                                               -- diameter estimate from rain_rate_mmh -- see
+                                               -- rain_gain.lua). Pass a real value if you have
+                                               -- actual drop-size data.
     solar_floor_reflectance = <0-1, optional>, -- outdoor only: ground albedo for delta_mrt's
                                                -- ground-reflected solar term. Defaults to 0.2
                                                -- (generic urban/outdoor ground) if omitted --
@@ -906,6 +1062,12 @@ function M.compute(params)
       "wbgt_dt_c only applies to location=outdoor with compute_wbgt=true; ignored here")
     warn_if_present("wbgt_urban", "WBGT_WRONG_STATE_IGNORED",
       "wbgt_urban only applies to location=outdoor with compute_wbgt=true; ignored here")
+    warn_if_present("rain_rate_mmh", "RAINGAIN_WRONG_STATE_IGNORED",
+      "rain_rate_mmh only applies to location=outdoor with shaded=false (direct_outdoors); ignored here")
+    warn_if_present("rain_effectiveness_factor", "RAINGAIN_WRONG_STATE_IGNORED",
+      "rain_effectiveness_factor only applies to location=outdoor with shaded=false (direct_outdoors); ignored here")
+    warn_if_present("rain_wind_terminal_velocity_ms", "RAINGAIN_WRONG_STATE_IGNORED",
+      "rain_wind_terminal_velocity_ms only applies to location=outdoor with shaded=false (direct_outdoors); ignored here")
 
     assert(type(params.temp_c) == "number", "glasshouse requires numeric temp_c")
     assert(type(params.rh) == "number", "glasshouse requires numeric rh")
@@ -1095,6 +1257,12 @@ function M.compute(params)
       "wbgt_dt_c only applies to location=outdoor with compute_wbgt=true; ignored here")
     warn_if_present("wbgt_urban", "WBGT_WRONG_STATE_IGNORED",
       "wbgt_urban only applies to location=outdoor with compute_wbgt=true; ignored here")
+    warn_if_present("rain_rate_mmh", "RAINGAIN_WRONG_STATE_IGNORED",
+      "rain_rate_mmh only applies to location=outdoor with shaded=false (direct_outdoors); ignored here")
+    warn_if_present("rain_effectiveness_factor", "RAINGAIN_WRONG_STATE_IGNORED",
+      "rain_effectiveness_factor only applies to location=outdoor with shaded=false (direct_outdoors); ignored here")
+    warn_if_present("rain_wind_terminal_velocity_ms", "RAINGAIN_WRONG_STATE_IGNORED",
+      "rain_wind_terminal_velocity_ms only applies to location=outdoor with shaded=false (direct_outdoors); ignored here")
   end
 
   -- compute_wbgt/pressure_hpa are valid for location=outdoor (Liljegren's
@@ -1165,6 +1333,12 @@ function M.compute(params)
           "WINDCHILL_APPLIED: feels_like_c uses NWS wind chill, not heat index "
             .. "(temp_c=%.1fC <= %.1fC, wind_ms=%.2f >= %.2f); region is not applicable",
           params.temp_c, M.config.wind_chill_max_temp_c, params.wind_ms, M.config.wind_chill_min_wind_ms))
+        if params.rain_rate_mmh ~= nil then
+          table.insert(warnings, "RAINGAIN_WINDCHILL_IGNORED: rain_rate_mmh has no effect when "
+            .. "WINDCHILL_APPLIED -- rain evaporative cooling needs heat_index_c's region/skin-"
+            .. "temperature solve, which the NWS wind chill formula doesn't produce; cold-weather "
+            .. "rain is a different (conductive, hypothermia-risk) mechanism this project doesn't model")
+        end
       else
         local reason = (params.temp_c > M.config.wind_chill_max_temp_c)
           and string.format("temp_c=%.1fC > %.1fC validity ceiling", params.temp_c, M.config.wind_chill_max_temp_c)
@@ -1172,11 +1346,25 @@ function M.compute(params)
         table.insert(warnings, "WINDCHILL_NOOP: outside NWS formula's validity range (" .. reason
           .. "); computed via heat index instead")
         feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor, params.solar_floor_reflectance)
+          params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor, params.solar_floor_reflectance,
+          params.rain_rate_mmh, params.rain_effectiveness_factor, params.rain_wind_terminal_velocity_ms)
       end
     else
       feels_like_c, region = M.outdoors_c(params.temp_c, params.rh, params.wind_ms,
-        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor, params.solar_floor_reflectance)
+        params.direct_wm2, params.diffuse_wm2, altitude_deg, params.shaded, params.solar_asw, params.solar_posture, svv, params.wind_z_ref_m, params.h_c_turbulence_factor, params.solar_floor_reflectance,
+        params.rain_rate_mmh, params.rain_effectiveness_factor, params.rain_wind_terminal_velocity_ms)
+    end
+
+    if params.shaded and params.rain_rate_mmh ~= nil then
+      table.insert(warnings, "RAINGAIN_SHADED_IGNORED: rain_rate_mmh has no effect for shaded_outdoors "
+        .. "-- an assumed umbrella/shade blocks rain the same way it already blocks the direct solar "
+        .. "beam (see rain_gain.lua's header for why this isn't a partial weighting)")
+    elseif not params.shaded and params.rain_rate_mmh ~= nil and (region == "V" or region == "VI") then
+      table.insert(warnings, string.format(
+        "RAINGAIN_SATURATED_IGNORED: rain_rate_mmh was given but region=%s (\"evaporative cooling "
+          .. "capacity exhausted\") -- rain's evaporative-cooling correction is suppressed as a "
+          .. "physical-consistency safeguard (rain and sweat share the same finite atmospheric vapor-"
+          .. "carrying capacity; see rain_gain.lua's header)", region))
     end
 
     if params.compute_wbgt then
