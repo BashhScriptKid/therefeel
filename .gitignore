@@ -1,6 +1,5 @@
-# Compiled luastatic binaries — reproducible from source, see CLAUDE.md
+# Compiled luastatic binary — reproducible from source, see CLAUDE.md
 therefeel_ipc
-therefeel_monolith
 
 # Generated mid-build by luastatic
 *.luastatic.c

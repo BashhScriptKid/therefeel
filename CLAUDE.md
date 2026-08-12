@@ -5,10 +5,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Read first
 
 `handoff/HANDOFF.md` is the authoritative context document — full architecture,
-what is verified vs. guessed, and the two live open tasks (with their concrete
-next steps and their known failure modes). Read it before touching physics code.
+what is verified vs. guessed, and the history of past live tasks (with their
+concrete implementation steps and known failure modes/limitations). Read it
+before touching physics code.
 `handoff/technical_report.md` is the model writeup; `handoff/citations.md` sources
-every constant and formula. `WORKSPACE_NOTES.md` covers file staleness.
+every constant and formula. This file's own "Source-of-truth vs. stale files"
+section below covers file staleness.
 
 Working name: **ThereFeel**. License MPL 2.0. Lua 5.4, zero external dependencies
 (stdlib `math` only).
@@ -22,12 +24,9 @@ Compiled to a standalone static ELF via `luastatic` (bundles the Lua runtime;
 no Lua needed at runtime). Requires `liblua5.4-dev`.
 
 ```bash
-# the live target — builds ./therefeel_ipc straight from the modular source
+# builds ./therefeel_ipc straight from the modular source
 lua5.4 luastatic.lua ipc_entry.lua therefeel.lua glasshouse.lua heatindex_extended.lua \
   solar_position.lua solar_gain.lua wall_fd.lua wbgt.lua rain_gain.lua /usr/lib/x86_64-linux-gnu/liblua5.4.a -I/usr/include/lua5.4
-
-# regenerates the (stale) legacy monolith from the multi-file modules
-./build_monolith.sh
 ```
 
 `luastatic` accepts multiple `.lua` files: the first is the entry point, the rest
@@ -57,13 +56,6 @@ separate sync step.
   modules above (see Build) into the `therefeel_ipc` binary. It is a normal
   `require()`-based module now, not a concatenation — there is nothing to
   hand-resync.
-- **`therefeel_monolith.lua` (+ its binary) is a stale**
-  historical build predating custom_alpha/custom_tau_hours and the warnings
-  system. Do not build on it. (`therefeel_cli.lua`, an earlier demo CLI, has
-  been retired and removed — superseded by `therefeel_ipc`.) Note:
-  `build_monolith.sh`'s header-stripping currently breaks on
-  `solar_position.lua`'s multi-line comment block — regenerating this file is
-  known broken; do not rely on it without fixing that first.
 - **`wall_fd.lua` is wired into `direct_indoors` as an opt-in alternative**
   (`use_wall_fd=true`) alongside the default lumped model — not a
   replacement, existing callers see zero behavior change. See live task #2
@@ -71,9 +63,13 @@ separate sync step.
   (a modest ~6-7% decrement-factor gap vs. CIBSE's real reference
   construction) and why it shipped opt-in anyway (the worst_case_sealed_room
   divergence between the two models, not the decrement-factor gap itself).
-- `glasshouse_test*.lua`, `real_data_test*.lua`, `real_indoor_now.lua`, `demo.lua`
-  are ad-hoc scratch scripts (worked examples), **not a test suite**. Run them
-  with `lua5.4 <file>`; there is no CI, no test runner, no linter configured.
+- `examples/*.lua` (`glasshouse_test*.lua`, `real_data_test*.lua`,
+  `real_indoor_now.lua`, `wall_fd_test.lua`, `demo.lua`) are ad-hoc scratch
+  scripts (worked examples), **not a test suite**. Run them from the repo
+  root with `lua5.4 examples/<file>` (not from inside `examples/` — Lua's
+  `require()` resolves relative to the current working directory, not the
+  script's own location, so source modules must stay on the search path).
+  There is no CI, no test runner, no linter configured.
 
 ## Architecture
 
